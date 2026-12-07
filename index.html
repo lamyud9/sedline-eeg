@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SedLine EEG 뷰어</title>
+<meta name="theme-color" content="#10151c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>SedLine EEG 뷰어</h1>
+  <div class="hbtn">
+    <label class="btn primary" for="file">EDF 열기</label>
+    <input id="file" type="file" multiple hidden>
+    <button class="btn" id="demo" type="button">데모</button>
+  </div>
+</header>
+
+<div id="status" class="status">USB에서 받은 <b>edf</b> 폴더의 파일을 여러 개 한꺼번에 선택하세요. 파일은 이 기기 안에서만 처리되고 어디로도 전송되지 않습니다.</div>
+<div id="progress" class="progress" hidden><div id="bar"></div></div>
+<div id="warn" class="warn" hidden></div>
+
+<main id="main" hidden>
+  <section>
+    <div class="row">
+      <h2>DSA</h2>
+      <select id="span" title="표시 시간 범위">
+        <option value="600">10분</option><option value="1800">30분</option><option value="3600">1시간</option>
+        <option value="14400">4시간</option><option value="43200">12시간</option><option value="86400">24시간</option>
+        <option value="0" selected>전체</option>
+      </select>
+      <select id="rows" title="채널 묶음">
+        <option value="all">채널별</option><option value="lr">좌·우 평균</option>
+      </select>
+      <select id="fmax" title="주파수 상한">
+        <option value="20">0–20 Hz</option><option value="30" selected>0–30 Hz</option><option value="40">0–40 Hz</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="sef" checked>SEF95</label>
+    </div>
+    <div class="row small">
+      <span>색 범위(dB)</span>
+      <input id="dblo" type="number" step="1" inputmode="decimal">
+      <span>~</span>
+      <input id="dbhi" type="number" step="1" inputmode="decimal">
+      <button class="btn mini" id="dbauto" type="button">자동</button>
+      <span class="hint">끌기: 이동 · 누르기: 그 시각의 원본 뇌파</span>
+    </div>
+    <div class="cvwrap" id="dsawrap"><canvas id="dsa"></canvas><canvas id="dsaov" class="ov"></canvas></div>
+    <div class="row">
+      <h2>추세</h2>
+      <select id="metric">
+        <option value="sef">SEF95 (Hz)</option>
+        <option value="power">총 파워 (dB)</option>
+        <option value="adr">알파/델타 비</option>
+        <option value="asym">좌우 비대칭 (%)</option>
+        <option value="sr">억제비·근사 (%)</option>
+        <option value="clip">잘림 비율 (%)</option>
+      </select>
+      <span id="legend" class="legend"></span>
+    </div>
+    <div class="cvwrap" id="trendwrap"><canvas id="trend"></canvas></div>
+  </section>
+
+  <section>
+    <div class="row">
+      <h2>원본 뇌파</h2>
+      <button class="btn mini" id="prev" type="button" aria-label="이전 쪽">◀</button>
+      <button class="btn mini" id="next" type="button" aria-label="다음 쪽">▶</button>
+      <select id="page" title="한 쪽 길이">
+        <option value="5">5초</option><option value="10" selected>10초</option><option value="15">15초</option><option value="30">30초</option>
+      </select>
+      <select id="gain" title="세로 범위">
+        <option value="25">±25 µV</option><option value="50">±50 µV</option><option value="100" selected>±100 µV</option>
+        <option value="200">±200 µV</option><option value="500">±500 µV</option>
+      </select>
+    </div>
+    <div class="row">
+      <select id="montage" title="채널 구성">
+        <option value="ref">원본 4채널</option><option value="lr">좌우 차 (L−R)</option><option value="ap">전후 차 (1−2)</option>
+      </select>
+      <select id="hp" title="저주파 차단">
+        <option value="0">HP 없음</option><option value="0.5" selected>HP 0.5 Hz</option><option value="1">HP 1 Hz</option>
+      </select>
+      <select id="lp" title="고주파 차단">
+        <option value="0">LP 없음</option><option value="15">LP 15 Hz</option><option value="30">LP 30 Hz</option><option value="70" selected>LP 70 Hz</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="notch" checked>60 Hz 제거</label>
+    </div>
+    <div id="rawinfo" class="rawinfo"></div>
+    <div class="cvwrap" id="rawwrap"><canvas id="raw"></canvas></div>
+  </section>
+
+  <details>
+    <summary>파일 정보와 주의 사항</summary>
+    <div id="fileinfo" class="fileinfo"></div>
+    <ul class="notes">
+      <li>SedLine EDF는 원신호가 아니라 <b>화면에 표시되던 신호</b>입니다. 화면 진폭 설정보다 큰 파형은 잘려서 저장되며, 이 앱은 잘린 곳을 빨간색으로 표시할 뿐 복원하지 못합니다.</li>
+      <li>기록 중 화면 속도(mm/s)를 바꾸면 파일에 표시 없이 표본 속도가 달라져 주파수가 2배 또는 절반으로 보일 수 있습니다.</li>
+      <li>원본 뇌파는 뇌파 관례대로 <b>음(−)전위가 위쪽</b>입니다. SedLine 화면과 위아래가 반대로 보이면 알려 주세요.</li>
+      <li>DSA와 추세는 10초 단위로 계산합니다. 파일의 처음과 끝에 남는 10초 미만 구간은 부분 구간으로 표시됩니다.</li>
+      <li>억제비는 0.5초 창의 최대–최소가 10 µV 미만인 비율로 계산한 근사값입니다.</li>
+      <li>전두부 4채널만 보므로 국소 발작은 보이지 않을 수 있습니다. 이 앱은 인증된 의료기기가 아니며 판독 보조용입니다.</li>
+    </ul>
+  </details>
+</main>
+
+<footer>비공식 도구 · 기기 안에서만 계산 · <span id="ver"></span></footer>
+
+<script src="edf.js"></script>
+<script src="dsp.js"></script>
+<script src="demo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

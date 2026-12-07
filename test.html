@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>자가 시험</title>
+<style>body{font:14px/1.6 monospace;background:#10151c;color:#e6edf3;padding:12px}.ok{color:#81c784}.ng{color:#ff8a80}</style></head>
+<body><h3>SedLine EEG 뷰어 — 계산 자가 시험</h3><pre id="out"></pre>
+<script src="edf.js"></script><script src="dsp.js"></script><script src="demo.js"></script>
+<script>
+(function () {
+  const out = document.getElementById('out');
+  const results = [];
+  function check(name, ok, detail) {
+    results.push({ name: name, ok: !!ok, detail: detail });
+    out.innerHTML += '<span class="' + (ok ? 'ok' : 'ng') + '">' + (ok ? 'PASS' : 'FAIL') + '</span> ' + name + ' — ' + detail + '\n';
+  }
+  const near = (a, b, tol) => Math.abs(a - b) <= tol;
+
+  // 1. FFT: 단일 주파수의 크기
+  (function () {
+    const N = 256, fft = DSP.makeFFT(N), re = new Float64Array(N), im = new Float64Array(N);
+    for (let i = 0; i < N; i++) re[i] = 3 * Math.cos(2 * Math.PI * 10 * i / N);
+    fft(re, im);
+    const mag = Math.hypot(re[10], im[10]);
+    let leak = 0;
+    for (let j = 0; j < N / 2; j++) if (j !== 10) leak = Math.max(leak, Math.hypot(re[j], im[j]));
+    check('FFT 크기', near(mag, 3 * N / 2, 1e-6) && leak < 1e-6, '기대 ' + (3 * N / 2) + ', 계산 ' + mag.toFixed(6) + ', 누설 ' + leak.toExponential(1));
+  })();
+
+  // 2. Welch 보정: 진폭 A 사인파의 파워 = A²/2
+  (function () {
+    const fs = 178.154, N = DSP.chooseN(fs), n = Math.round(fs * 60), A = 50, f0 = 10;
+    const x = new Float32Array(n);
+    for (let i = 0; i < n; i++) x[i] = A * Math.sin(2 * Math.PI * f0 * i / fs) + 100;   // 직류 오프셋 포함
+    const psd = new Float64Array(N / 2 + 1);
+    DSP.welch(x, 0, n, fs, N, psd);
+    let p = 0;
+    for (let j = 1; j <= N / 2; j++) p += psd[j] * fs / N;
+    check('Welch 파워 보정', near(p, A * A / 2, A * A / 2 * 0.02), 'N=' + N + ', 기대 ' + (A * A / 2) + ' µV², 계산 ' + p.toFixed(2));
+    let jm = 0;
+    for (let j = 1; j <= N / 2; j++) if (psd[j] > psd[jm]) jm = j;
+    check('Welch 주파수 위치', near(jm * fs / N, f0, fs / N), '기대 ' + f0 + ' Hz, 계산 ' + (jm * fs / N).toFixed(2));
+  })();
+
+  // 3. 구간 지표: 6 Hz 사인파 → SEF95 ≈ 6, 세타 파워 ≈ A²/2
+  (function () {
+    const fs = 178.154, n = Math.round(fs * 60), A = 40;
+    const x = new Float32Array(n), clip = new Uint8Array(n);
+    for (let i = 0; i < n; i++) x[i] = A * Math.sin(2 * Math.PI * 6 * i / fs);
+    const r = DSP.analyzeChannel(x, clip, fs, 10);
+    // 60초 = 10689표본은 10초 구간 5.9999개 → 온전한 5개 + 거의 찬 끝 구간 1개
+    check('구간 수', r.nBins === 6 && !isNaN(r.total[5]), 'nBins=' + r.nBins + '(끝 구간까지 값 있음)');
+    const r3 = DSP.analyzeChannel(x.subarray(0, Math.round(fs * 31)), clip, fs, 10);
+    check('짧은 끝 구간 건너뜀', r3.nBins === 4 && !isNaN(r3.total[2]) && isNaN(r3.total[3]), '31초 → 구간 3개 + 빈 끝 구간(1초는 FFT 길이 미만)');
+    check('SEF95', near(r.sef[2], 6, 1), '기대 6 Hz 부근, 계산 ' + r.sef[2].toFixed(2));
+    check('세타 파워', near(r.theta[2], A * A / 2, A * A / 2 * 0.05), '기대 ' + (A * A / 2) + ', 계산 ' + r.theta[2].toFixed(1));
+    check('억제비(활동 신호)', r.sr[2] === 0, '기대 0, 계산 ' + r.sr[2]);
+    const g = Math.round(6 / DSP.GRID.df);
+    let gm = 0;
+    for (let k = 0; k < DSP.GRID.n; k++) if (r.spec[2 * DSP.GRID.n + k] > r.spec[2 * DSP.GRID.n + gm]) gm = k;
+    check('DSA 격자 위치', Math.abs(gm - g) <= 1, '기대 칸 ' + g + ', 계산 ' + gm);
+    const flat = new Float32Array(n).fill(-90);
+    const r2 = DSP.analyzeChannel(flat, clip, fs, 10);
+    check('억제비(평탄 신호)', r2.sr[2] === 1, '기대 1, 계산 ' + r2.sr[2]);
+    check('평탄 신호의 SEF95', isNaN(r2.sef[2]), '파워 0이면 값 없음(NaN), 계산 ' + r2.sef[2]);
+    const bad = new Float32Array(n).fill(NaN);
+    const r4 = DSP.analyzeChannel(bad, clip, fs, 10);
+    check('값 없는 신호의 억제비', isNaN(r4.sr[2]), 'NaN 입력이면 억제로 세지 않음, 계산 ' + r4.sr[2]);
+    check('채움 비율', near(r.cov[2], 1, 0.001) && r3.cov[3] === 0, '온전한 구간 ' + r.cov[2].toFixed(4) + ', 건너뛴 구간 ' + r3.cov[3]);
+  })();
+
+  // 4. dB 1바이트 양자화 왕복
+  (function () {
+    let maxErr = 0;
+    for (let db = -35; db <= 55; db += 0.37) maxErr = Math.max(maxErr, Math.abs(DSP.byteToDb(DSP.dbToByte(db)) - db));
+    check('dB 양자화', maxErr <= 0.2 + 1e-9, '최대 오차 ' + maxErr.toFixed(3) + ' dB');
+  })();
+
+  // 5. EDF 만들기 → 읽기 왕복, 잘림 표시
+  (function () {
+    const spr = 178, nRec = 20, n = spr * nRec;
+    const a = new Float32Array(n), b = new Float32Array(n);
+    for (let i = 0; i < n; i++) { a[i] = 30 * Math.sin(i / 7) - 90; b[i] = 400 * Math.sin(i / 50); }
+    const start = new Date(2026, 11, 7, 23, 59, 30).getTime();
+    const buf = EDF.buildEDF({ startMs: start, recordDuration: 0.999135, samplesPerRecord: spr,
+      signals: [{ label: 'L1', physMin: -218.3, physMax: 32.5, data: a }, { label: 'R1', physMin: -155.8, physMax: 95.0, data: b }] });
+    const h = EDF.parseHeader(buf, buf.byteLength);
+    check('EDF 머리말', h.ns === 2 && h.nRecords === nRec && h.eeg.length === 2 && h.startMs === start,
+      'ns=' + h.ns + ', 레코드=' + h.nRecords + ', 시작=' + new Date(h.startMs).toLocaleString());
+    check('EDF 표본 속도', near(h.fs, 178.154, 0.001), h.fs.toFixed(4) + ' Hz');
+    const dig = EDF.decodeRecords(buf.slice(h.headerBytes), h, nRec);
+    const pa = EDF.toPhysical(dig[0], h.eeg[0]), pb = EDF.toPhysical(dig[1], h.eeg[1]);
+    let err = 0, nc = 0, expect = 0;
+    for (let i = 0; i < n; i++) { err = Math.max(err, Math.abs(pa.x[i] - a[i])); nc += pb.clip[i]; if (b[i] <= -155.8 || b[i] >= 95.0) expect++; }
+    check('EDF 값 왕복', err < 0.01, '최대 오차 ' + err.toFixed(5) + ' µV');
+    check('잘림 표시', nc > 0 && Math.abs(nc - expect) <= 4 && pa.clip.every(v => v === 0), '잘린 표본 ' + nc + '개(기대 ' + expect + '), 정상 채널 0개');
+    // 일부 레코드만 읽기
+    const part = EDF.decodeRecords(buf.slice(h.headerBytes + 5 * h.recordBytes, h.headerBytes + 8 * h.recordBytes), h, 3);
+    let same = part[0].length === 3 * spr;
+    for (let i = 0; i < part[0].length && same; i++) if (part[0][i] !== dig[0][5 * spr + i]) same = false;
+    check('부분 읽기', same, '레코드 5~7이 전체 읽기와 일치');
+  })();
+
+  // 6. 표시 필터: 직류 제거, 60 Hz 제거, 10 Hz 통과
+  (function () {
+    const fs = 178.154, n = Math.round(fs * 8);
+    const rms = (x, a) => { let s = 0; for (let i = a; i < x.length; i++) s += x[i] * x[i]; return Math.sqrt(s / (x.length - a)); };
+    const mk = f => { const x = new Float32Array(n); for (let i = 0; i < n; i++) x[i] = 20 * Math.sin(2 * Math.PI * f * i / fs) - 120; return x; };
+    const x10 = mk(10), x60 = mk(60);
+    DSP.displayFilter(x10, fs, 0.5, 70, 60);
+    DSP.displayFilter(x60, fs, 0.5, 70, 60);
+    const skip = Math.round(4 * fs);
+    check('필터 10 Hz 통과', near(rms(x10, skip), 20 / Math.SQRT2, 1.0), 'RMS 기대 14.14, 계산 ' + rms(x10, skip).toFixed(2));
+    check('필터 60 Hz 제거', rms(x60, skip) < 1.5, 'RMS ' + rms(x60, skip).toFixed(3));
+  })();
+
+  const fail = results.filter(r => !r.ok).length;
+  out.innerHTML += '\n' + (fail ? '<span class="ng">실패 ' + fail + '건</span>' : '<span class="ok">모두 통과 (' + results.length + '건)</span>');
+  window.TEST_RESULTS = results;
+})();
+</script></body></html>

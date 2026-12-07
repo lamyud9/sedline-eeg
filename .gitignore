@@ -1,0 +1,11 @@
+# 환자 자료와 녹음은 저장소에 올리지 않는다
+*.edf
+*.EDF
+*.m4a
+*.mp3
+*.wav
+*.csv
+*.xlsx
+edf/
+edf_*/
+.claude/
