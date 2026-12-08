@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.8.0';
+  const VERSION = 'v1.9.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -209,6 +209,7 @@
     applySpan();
     setProgress(null);
     $('main').hidden = false;
+    $('gorep').hidden = false;
     summarize(notes);
     drawAll();
     refreshReading();
@@ -1010,6 +1011,7 @@
   }
 
   function renderMarks() {
+    updatePreview();
     const list = sesMarks();
     $('marklist').innerHTML = list.length ? list.map((m, i) => {
       const t = mtype(m.type);
@@ -1170,12 +1172,28 @@
     r.files = Array.from(new Set((r.files || []).concat(S.files.map(f => f.name)))).slice(-400);
     writeList(REPORT_KEY, reports);
   }
+  /* 판독문 미리보기: ‘판독’을 누르면 복사될 글을 그 자리에서 보여 준다 */
+  function updatePreview() {
+    const el = $('repprev');
+    if (el.hidden) return;
+    el.textContent = S.tl ? buildReport() : '기록을 먼저 열어 주세요.';
+  }
+  function togglePreview(open) {
+    const el = $('repprev');
+    const on = open === undefined ? el.hidden : open;
+    if (on) storeReportText();
+    el.hidden = !on;
+    $('repview').textContent = on ? '판독 ▾ 판독문 접기' : '판독 ▸ 판독문 보기';
+    $('repview').setAttribute('aria-expanded', on ? 'true' : 'false');
+    updatePreview();
+  }
   function refreshReading() {
     editing = null; $('marked').hidden = true;
     repMsg('');
     const r = sesReport();
     $('reptext').value = r ? r.text : '';
     renderMarks();
+    updatePreview();
   }
   function bindReading() {
     marks = readList(MARK_KEY).filter(m => m && isFinite(m.t0) && isFinite(m.t1));
@@ -1198,8 +1216,10 @@
     $('msave').addEventListener('click', saveEditor);
     $('mcancel').addEventListener('click', closeEditor);
     $('marklist').addEventListener('click', onMarkClick);
-    $('reptext').addEventListener('input', () => { clearTimeout(repTimer); repTimer = setTimeout(storeReportText, 600); });
+    $('reptext').addEventListener('input', () => { clearTimeout(repTimer); repTimer = setTimeout(() => { storeReportText(); updatePreview(); }, 600); });
     $('reptext').addEventListener('change', storeReportText);
+    $('repview').addEventListener('click', () => togglePreview());
+    $('gorep').addEventListener('click', () => { togglePreview(true); $('readsec').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
     $('repcopy').addEventListener('click', () => { storeReportText(); copyReport(); });
     $('repsave').addEventListener('click', () => { storeReportText(); saveReportFile(); });
   }

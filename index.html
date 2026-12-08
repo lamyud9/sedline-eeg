@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="style.css?v=180">
+<link rel="stylesheet" href="style.css?v=190">
 </head>
 <body>
 <header>
@@ -21,6 +21,7 @@
     <label class="btn primary" for="file">파일</label>
     <input id="file" type="file" multiple hidden>
     <button class="btn" id="demo" type="button">데모</button>
+    <button class="btn" id="gorep" type="button" hidden>판독</button>
   </div>
 </header>
 
@@ -133,12 +134,13 @@
     <div class="cvwrap" id="rawwrap"><canvas id="raw"></canvas></div>
   </section>
 
-  <section>
+  <section id="readsec">
     <div class="row">
-      <h2>판독</h2>
+      <button class="btn mini primary" id="repview" type="button" aria-expanded="false">판독 ▸ 판독문 보기</button>
       <button class="btn mini" id="repcopy" type="button">판독문 복사</button>
       <button class="btn mini" id="repsave" type="button">파일로 저장</button>
     </div>
+    <pre id="repprev" class="repprev" hidden></pre>
     <div id="marklist" class="marklist"></div>
     <details class="auto" id="autobox">
       <summary>자동 후보 <span id="autosum" class="lbl"></span></summary>
@@ -182,10 +184,10 @@
 
 <footer>비공식 도구 · 기기 안에서만 계산 · <span id="ver"></span> · <button id="update" class="linkbtn" type="button">새 판 확인</button></footer>
 
-<script src="edf.js?v=180"></script>
-<script src="dsp.js?v=180"></script>
-<script src="demo.js?v=180"></script>
-<script src="store.js?v=180"></script>
-<script src="app.js?v=180"></script>
+<script src="edf.js?v=190"></script>
+<script src="dsp.js?v=190"></script>
+<script src="demo.js?v=190"></script>
+<script src="store.js?v=190"></script>
+<script src="app.js?v=190"></script>
 </body>
 </html>
