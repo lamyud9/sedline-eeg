@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.6.0';
+  const VERSION = 'v1.7.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -15,7 +15,7 @@
 
   const S = {
     files: [], tl: null, nCh: 0, labels: [], sides: [], sideGuess: false,
-    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, newFrom: NaN, newAt: NaN, rawBusy: false, rawAgain: false, trc: null,
+    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, newFrom: NaN, newAt: NaN, grab: false, rawBusy: false, rawAgain: false, trc: null,
     viewStart: 0, viewSpan: 0, rawT: 0, raw: null, rawToken: 0, loadToken: 0,
     dbLo: -10, dbHi: 30
   };
@@ -644,7 +644,17 @@
     ctx.fillRect(x0, 0, Math.max(1, x1 - x0), f.h - AXIS_H);
     ctx.fillStyle = '#fff';
     ctx.fillRect(Math.round(x0) - 1, 0, 2, f.h - AXIS_H);
-    ctx.beginPath(); ctx.moveTo(x0 - 6, 0); ctx.lineTo(x0 + 6, 0); ctx.lineTo(x0, 8); ctx.closePath(); ctx.fill();
+    // 손잡이(끌어서 옮길 수 있음)
+    ctx.fillStyle = S.grab ? '#4fc3f7' : '#fff';
+    ctx.strokeStyle = '#0a0d12'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x0 - 10, 0); ctx.lineTo(x0 + 10, 0); ctx.lineTo(x0, 15); ctx.closePath(); ctx.fill(); ctx.stroke();
+    if (S.grab) {
+      const text = fmtTime(S.rawT, true);
+      ctx.font = '700 13px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+      const tw = ctx.measureText(text).width + 12, bx = x0 + 14 + tw > f.w ? x0 - 14 - tw : x0 + 14;
+      ctx.fillStyle = '#4fc3f7'; ctx.fillRect(bx, 18, tw, 22);
+      ctx.fillStyle = '#06202c'; ctx.fillText(text, bx + 6, 29.5);
+    }
   }
   function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); drawNewLine(f.ctx, f.w, f.h); drawRowLabels(f.ctx, f.h); drawEdge(f.ctx, f.w, f.h); } }
   /* 채널 이름은 SEF 선·커서·후보 띠보다 위에, 불투명한 바탕으로 그린다 */
@@ -1415,7 +1425,7 @@
   /* DSA·추세: 한 손가락 끌기 = 이동(전체 보기에서는 커서 이동), 두 손가락 = 확대·축소, 누르기 = 그 시각으로 */
   function bindTimeline(el) {
     const pts = new Map();
-    let g = null;
+    let g = null, scrubRaf = 0, scrubT = 0;
     const tAt = cx => { const r = el.getBoundingClientRect(); return S.viewStart + (cx - r.left) / r.width * S.viewSpan; };
     const two = () => { const a = Array.from(pts.values()); return [a[0].x, a[1].x]; };
     const one = (x, moved) => ({ mode: 'one', x: x, start: S.viewStart, moved: moved, over: 0 });
@@ -1432,10 +1442,16 @@
       if (!S.tl) return;
       pts.set(e.pointerId, { x: e.clientX });
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* 일부 브라우저는 지원하지 않음 */ }
-      if (pts.size === 1) g = one(e.clientX, false);
-      else if (pts.size === 2) {
+      if (pts.size === 1) {
+        const r = el.getBoundingClientRect();
+        const cx = r.left + (S.rawT - S.viewStart) / S.viewSpan * r.width;
+        // DSA의 커서(삼각형·흰 선) 근처에서 시작하면 커서를 끈다
+        if (el.id === 'dsaov' && Math.abs(e.clientX - cx) <= 22) { g = { mode: 'cursor', x: e.clientX, off: e.clientX - cx, moved: false }; S.grab = true; drawCursor(); }
+        else g = one(e.clientX, false);
+      } else if (pts.size === 2) {
         const xs = two();
         setEdge(0);
+        if (S.grab) { S.grab = false; drawCursor(); }
         g = { mode: 'pinch', d0: Math.max(24, Math.abs(xs[0] - xs[1])), span0: S.viewSpan, tMid: tAt((xs[0] + xs[1]) / 2) };
       }
     });
@@ -1455,6 +1471,18 @@
         return;
       }
       const dx = e.clientX - g.x;
+      if (g.mode === 'cursor') {
+        if (!g.moved && Math.abs(dx) < 4) return;
+        g.moved = true;
+        const px = e.clientX - g.off - r.left;                 // 커서가 놓일 화면 위치
+        if (S.viewSpan < totalSpan() - 1000) {                 // 확대해 보는 중이면 가장자리에서 화면을 함께 민다
+          if (px < 24) S.viewStart -= S.viewSpan * 0.02; else if (px > r.width - 24) S.viewStart += S.viewSpan * 0.02;
+          clampView();
+        }
+        scrubT = S.viewStart + Math.max(0, Math.min(r.width, px)) / r.width * S.viewSpan;
+        if (!scrubRaf) scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; if (S.grab) { gotoRaw(scrubT, true); drawDSA(); } });
+        return;
+      }
       if (!g.moved && Math.abs(dx) < 8) return;
       g.moved = true;
       const want = g.start - dx / r.width * S.viewSpan;
@@ -1473,6 +1501,12 @@
         return;
       }
       const d = g; g = null;
+      if (d.mode === 'cursor') {
+        S.grab = false;
+        if (d.moved) gotoRaw(S.rawT); else gotoRaw(tAt(e.clientX) - pageMs() / 2);
+        drawCursor();
+        return;
+      }
       const edge = S.edge;
       setEdge(0);
       if (e.type === 'pointercancel') return;
