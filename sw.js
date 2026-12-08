@@ -1,6 +1,6 @@
 /* 오프라인 사용: 앱 파일을 저장해 두고, 연결되어 있으면 새 판을 먼저 받는다 */
-const CACHE = 'sedline-eeg-v1';
-const FILES = ['./', 'index.html', 'style.css', 'edf.js', 'dsp.js', 'demo.js', 'app.js',
+const CACHE = 'sedline-eeg-v2';
+const FILES = ['./', 'index.html', 'style.css', 'edf.js', 'dsp.js', 'demo.js', 'store.js', 'app.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 
 self.addEventListener('install', e => {

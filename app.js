@@ -1,10 +1,12 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.0.0';
+  const VERSION = 'v1.1.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
-  const MAX_SPAN_DAYS = 31;
+  const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
+  const SESSION_GAP_MS = 3 * 3600 * 1000;
+  const MAX_SESSION_MS = 80 * 3600 * 1000;                // 장비가 보관하는 양(150개, 약 75시간)보다 조금 크게
   const COLORS = ['#4fc3f7', '#ff8a65', '#81c784', '#f06292', '#ba68c8', '#ffd54f', '#4db6ac', '#a1887f'];
   const LUT = DSP.turboLUT();
   const POW = new Float64Array(256);                      // 저장된 1바이트 dB 값 → 선형 파워
@@ -13,6 +15,7 @@
 
   const S = {
     files: [], tl: null, nCh: 0, labels: [], sides: [], sideGuess: false,
+    sessions: [], sesIdx: 0, poolNotes: [], origin: '', rawBusy: false, rawAgain: false, trc: null,
     viewStart: 0, viewSpan: 0, rawT: 0, raw: null, rawToken: 0, loadToken: 0,
     dbLo: -10, dbHi: 30
   };
@@ -71,13 +74,10 @@
     }
   }
 
-  async function loadSources(srcs) {
-    const my = ++S.loadToken;
+  /* 머리말을 읽고 시간순으로 정리한다 */
+  async function prepare(srcs, my) {
     const notes = [];
-    $('warn').hidden = true;
-    setStatus('파일 머리말을 읽는 중…');
-    setProgress(0);
-    let files = [];
+    let files = [], i = 0;
     for (const src of srcs) {
       try {
         const h = await readHeader(src);
@@ -85,13 +85,11 @@
         files.push({ src: src, h: h, name: src.name });
         for (const w of h.warnings) notes.push(src.name + ': ' + w);
       } catch (e) { notes.push(src.name + ': 열 수 없음 — ' + e.message); }
-    }
-    if (my !== S.loadToken) return;
-    if (!files.length) {
-      setProgress(null);
-      setStatus('열 수 있는 EDF 파일이 없습니다.');
-      showNotes(notes);
-      return;
+      if (++i % 8 === 0) {
+        setProgress(i / srcs.length);
+        await tick();
+        if (my !== S.loadToken) return null;
+      }
     }
     // 시간순 정렬. 시작 시각을 못 읽은 파일은 앞 파일 뒤에 이어 붙인다
     files.sort((a, b) => (a.h.startMs === null ? Infinity : a.h.startMs) - (b.h.startMs === null ? Infinity : b.h.startMs) ||
@@ -102,7 +100,67 @@
       f.endMs = f.startMs + f.h.durationSec * 1000;
       prevEnd = f.endMs;
     }
-    // 같은 파일을 두 번 고른 경우와 채널 수가 다른 파일 제외
+    return { files: files, notes: notes };
+  }
+
+  /* 기록 사이가 3시간 넘게 비면 다른 기록(다른 환자·다른 날)으로 본다 */
+  function splitSessions(files) {
+    const out = [];
+    let cur = null;
+    for (const f of files) {
+      if (!cur || f.startMs - cur.endMs > SESSION_GAP_MS) { cur = { files: [], startMs: f.startMs, endMs: f.endMs }; out.push(cur); }
+      cur.files.push(f);
+      cur.endMs = Math.max(cur.endMs, f.endMs);
+    }
+    return out;
+  }
+
+  function sessionLabel(s) {
+    const d0 = new Date(s.startMs), d1 = new Date(s.endMs);
+    const md = d => (d.getMonth() + 1) + '/' + d.getDate();
+    return md(d0) + ' ' + fmtTime(s.startMs) + ' ~ ' + (md(d0) !== md(d1) ? md(d1) + ' ' : '') + fmtTime(s.endMs) + ' · ' + s.files.length + '개';
+  }
+
+  function renderSessions() {
+    const sel = $('session');
+    sel.innerHTML = S.sessions.map((s, i) => '<option value="' + i + '">' + esc(sessionLabel(s)) + '</option>').join('');
+    $('sesrow').hidden = S.sessions.length < 2;
+  }
+
+  /* srcs: {name,size,slice}. opt.origin: 'file' | 'folder' | 'lib' | 'demo' | 'test', opt.cache: 저장해 둔 분석 결과 */
+  async function openSources(srcs, opt) {
+    opt = opt || {};
+    const my = ++S.loadToken;
+    $('warn').hidden = true;
+    setStatus('파일 ' + srcs.length + '개의 머리말을 읽는 중…');
+    setProgress(0);
+    const p = await prepare(srcs, my);
+    if (!p || my !== S.loadToken) return;
+    if (!p.files.length) {
+      setProgress(null);
+      setStatus('열 수 있는 EDF 파일이 없습니다.');
+      showNotes(p.notes);
+      return;
+    }
+    S.sessions = splitSessions(p.files);
+    S.poolNotes = p.notes;
+    S.origin = opt.origin || 'file';
+    renderSessions();
+    await showSession(S.sessions.length - 1, opt.cache);       // 가장 최근 기록부터 보여 준다
+  }
+  function loadSources(srcs) { return openSources(srcs, { origin: 'test' }); }
+
+  function keyOf(files) { return ANALYSIS_VER + '|' + files.map(f => f.name + ':' + f.src.size).join('|'); }
+
+  async function showSession(idx, cache) {
+    const my = ++S.loadToken;
+    const ses = S.sessions[idx];
+    if (!ses) return;
+    S.sesIdx = idx;
+    $('session').value = String(idx);
+    const notes = S.sessions.length > 1 ? [] : S.poolNotes.slice();
+    let files = ses.files;
+    // 같은 파일을 두 번 고른 경우와 채널 구성이 다른 파일 제외
     const nCh = Math.min(files[0].h.eeg.length, COLORS.length);
     const kept = [];
     for (const f of files) {
@@ -112,18 +170,48 @@
       kept.push(f);
     }
     files = kept;
+    const endAll = files.reduce((m, f) => Math.max(m, f.endMs), 0);
+    if (endAll - files[0].startMs > MAX_SESSION_MS) {
+      const n0 = files.length;
+      files = files.filter(f => f.endMs > endAll - MAX_SESSION_MS);
+      notes.push('기록이 ' + (MAX_SESSION_MS / 3600000) + '시간을 넘어 마지막 구간만 열었습니다(앞쪽 파일 ' + (n0 - files.length) + '개 제외).');
+    }
     for (let i = 1; i < files.length; i++) {
       if (files[i].startMs < files[i - 1].endMs - 1000) notes.push(files[i].name + ': 앞 파일과 시간이 겹칩니다(뒤 파일로 덮어씀)');
     }
+    const key = keyOf(files);
+    let tl = null;
+    if (cache && cache.key === key && cache.tl && cache.tl.spec && cache.tl.spec.length === nCh) tl = cache.tl;
+    else {
+      tl = await analyze(files, nCh, my);
+      if (!tl || my !== S.loadToken) return;
+    }
+
+    // 상태 갱신
+    S.files = files; S.tl = tl; S.nCh = nCh;
+    S.labels = files[0].h.eeg.slice(0, nCh).map(s => s.label || '?');
+    S.sides = S.labels.map(sideOf);
+    S.sideGuess = S.sides.some(s => !s);
+    if (S.sideGuess) S.sides = S.labels.map((l, i) => (i % 2 === 0 ? 'L' : 'R'));   // L1,R1,L2,R2 순서로 가정
+    S.raw = null;
+    S.rawT = files[0].startMs;
+    autoDb();
+    applySpan();
+    setProgress(null);
+    $('main').hidden = false;
+    summarize(notes);
+    drawAll();
+    loadRaw();
+    if (S.origin === 'file' || S.origin === 'folder') saveLibrary(files, tl, key, my);
+    else if (S.origin === 'lib') libInfo('앱에 저장해 둔 기록입니다. 새 기록은 ‘폴더’나 ‘파일’로 여세요.');
+    else libInfo('');
+  }
+
+  /* 10초 칸 단위 분석. 다른 열기가 시작되면 null */
+  async function analyze(files, nCh, my) {
     const t0 = Math.floor(files[0].startMs / BIN_MS) * BIN_MS;
     const tEnd = files.reduce((m, f) => Math.max(m, f.endMs), 0);
     const nBins = Math.ceil((tEnd - t0) / BIN_MS) + 1;
-    if (nBins > MAX_SPAN_DAYS * 8640) {
-      setProgress(null);
-      setStatus('고른 파일들의 날짜 범위가 ' + MAX_SPAN_DAYS + '일을 넘습니다(' + fmtDate(t0) + ' ~ ' + fmtDate(tEnd) + '). 날짜가 가까운 파일끼리 나눠 여세요.');
-      showNotes(notes);
-      return;
-    }
     const tl = { t0: t0, tEnd: tEnd, nBins: nBins, spec: [], met: [], cov: new Float32Array(nBins) };
     for (let c = 0; c < nCh; c++) {
       tl.spec.push(new Uint8Array(nBins * NF));
@@ -163,7 +251,7 @@
       for (let r0 = 0; r0 < h.nRecords; r0 += chunkRecs) {
         const n = Math.min(chunkRecs, h.nRecords - r0);
         const buf = await f.src.slice(h.headerBytes + r0 * h.recordBytes, h.headerBytes + (r0 + n) * h.recordBytes);
-        if (my !== S.loadToken) return;
+        if (my !== S.loadToken) return null;
         const dig = EDF.decodeRecords(buf, h, n);
         const last = r0 + n >= h.nRecords;
         let data = [];
@@ -203,25 +291,111 @@
         setProgress(doneRecs / totalRecs);
         setStatus('분석 중… 파일 ' + (fi + 1) + '/' + files.length);
         await tick();
-        if (my !== S.loadToken) return;
+        if (my !== S.loadToken) return null;
       }
     }
+    return tl;
+  }
 
-    // 상태 갱신
-    S.files = files; S.tl = tl; S.nCh = nCh;
-    S.labels = files[0].h.eeg.slice(0, nCh).map(s => s.label || '?');
-    S.sides = S.labels.map(sideOf);
-    S.sideGuess = S.sides.some(s => !s);
-    if (S.sideGuess) S.sides = S.labels.map((l, i) => (i % 2 === 0 ? 'L' : 'R'));   // L1,R1,L2,R2 순서로 가정
-    S.raw = null;
-    S.rawT = files[0].startMs;
-    autoDb();
-    applySpan();
-    setProgress(null);
-    $('main').hidden = false;
-    summarize(notes);
-    drawAll();
-    loadRaw();
+  /* ---------- 앱 안 저장(마지막으로 본 기록)과 폴더 기억 ---------- */
+  function libInfo(t) { $('libinfo').textContent = t; $('libinfo').hidden = !t; }
+  const hasStore = () => typeof Store !== 'undefined';
+
+  async function saveLibrary(files, tl, key, my) {
+    if (!hasStore()) return;
+    try {
+      libInfo('앱에 저장하는 중…');
+      await Store.del('lib');
+      await Store.clearFiles();
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { /* 무시 */ });
+      for (let i = 0; i < files.length; i++) {
+        const buf = await files[i].src.slice(0, files[i].src.size);
+        if (my !== S.loadToken) return;
+        await Store.putFile(files[i].name, new Blob([buf]));
+        if (my !== S.loadToken) return;
+        libInfo('앱에 저장하는 중… ' + (i + 1) + '/' + files.length);
+      }
+      await Store.set('lib', { key: key, names: files.map(f => f.name), tl: tl, savedAt: Date.now() });
+      libInfo('이 기록을 앱에 저장했습니다. 다음에는 USB 없이 앱만 열어도 바로 보입니다.');
+    } catch (e) {
+      libInfo('앱 안에 저장하지 못했습니다(' + ((e && e.message) || e) + '). 보는 데는 지장이 없습니다.');
+    }
+  }
+
+  async function restoreLibrary() {
+    if (!hasStore()) return false;
+    try {
+      const lib = await Store.get('lib');
+      if (!lib || !lib.names || !lib.names.length) return false;
+      const srcs = [];
+      for (const n of lib.names) {
+        const b = await Store.getFile(n);
+        if (b) srcs.push({ name: n, size: b.size, slice: (a, z) => b.slice(a, z).arrayBuffer() });
+      }
+      if (!srcs.length) return false;
+      await openSources(srcs, { origin: 'lib', cache: lib });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  async function clearLibrary() {
+    if (!hasStore()) return;
+    try { await Store.del('lib'); await Store.clearFiles(); libInfo('앱에 저장해 둔 기록을 지웠습니다.'); }
+    catch (e) { libInfo('지우지 못했습니다: ' + ((e && e.message) || e)); }
+  }
+
+  async function scanDir(dir, depth, out) {
+    for await (const ent of dir.values()) {
+      if (ent.kind === 'file') { if (/\.edf$/i.test(ent.name)) out.push(ent); }
+      else if (depth < 3) await scanDir(ent, depth + 1, out);
+    }
+  }
+
+  async function openDir(handle) {
+    ++S.loadToken;
+    $('warn').hidden = true;
+    setStatus('폴더 ‘' + esc(handle.name) + '’ 안의 파일을 찾는 중…');
+    try {
+      const hs = [];
+      await scanDir(handle, 0, hs);
+      if (!hs.length) { setStatus('이 폴더에는 EDF 파일이 없습니다. USB의 <b>edf</b> 폴더를 골라 주세요.'); return; }
+      const srcs = [];
+      for (const h of hs) srcs.push(fileSource(await h.getFile()));
+      await openSources(srcs, { origin: 'folder' });
+    } catch (e) {
+      setProgress(null);
+      setStatus('폴더를 읽지 못했습니다(' + esc((e && e.message) || e) + '). USB가 꽂혀 있는지 확인하고, 안 되면 ‘폴더’로 다시 골라 주세요.');
+    }
+  }
+
+  async function pickDir() {
+    let h;
+    try { h = await window.showDirectoryPicker({ id: 'sedline-edf', mode: 'read' }); }
+    catch (e) {
+      if (e && e.name !== 'AbortError') setStatus('폴더를 열지 못했습니다(' + esc(e.message || e.name) + '). ‘파일’ 단추로 여러 파일을 한꺼번에 골라 주세요.');
+      return;
+    }
+    if (hasStore()) Store.set('dir', h).then(() => showRedir(h.name)).catch(() => { /* 기억 못 해도 동작 */ });
+    openDir(h);
+  }
+
+  async function reopenDir() {
+    try {
+      const h = await Store.get('dir');
+      if (!h) { $('redir').hidden = true; return; }
+      let p = await h.queryPermission({ mode: 'read' });
+      if (p !== 'granted') p = await h.requestPermission({ mode: 'read' });
+      if (p !== 'granted') { setStatus('폴더 접근이 허용되지 않았습니다.'); return; }
+      openDir(h);
+    } catch (e) {
+      setStatus('지난 폴더를 다시 열지 못했습니다(' + esc((e && e.message) || e) + '). ‘폴더’로 다시 골라 주세요.');
+    }
+  }
+
+  function showRedir(name) {
+    $('redir').textContent = '↻ ' + name;
+    $('redir').title = '지난번 폴더(' + name + ')를 다시 읽기';
+    $('redir').hidden = false;
   }
 
   function showNotes(notes) {
@@ -246,11 +420,16 @@
       for (let i = 0; i < a.length; i++) if (!isNaN(a[i])) { cs += a[i]; cn++; }
     }
     const clipPct = cn ? 100 * cs / cn : 0;
-    if (clipPct >= 0.5) msgs.push('전체 표본의 ' + clipPct.toFixed(1) + '%가 기록 범위 끝에서 잘렸습니다. 화면 진폭 설정(µV/mm)을 키우면 줄어듭니다.');
+    if (clipPct >= 0.5) msgs.push('전체 표본의 ' + clipPct.toFixed(1) + '%가 기록 범위 끝에서 잘렸습니다. 네 채널이 화면 하나의 세로축을 나눠 쓰기 때문에 채널마다 잘리는 한계가 다릅니다(아래 ‘파일 정보’). 장비의 화면 진폭 설정(µV/mm)을 키우면 줄어듭니다.');
     showNotes(msgs);
     const h0 = fl[0].h;
-    let html = '<div>채널당 기록 범위: ' + h0.eeg.slice(0, S.nCh).map(s =>
-      esc(s.label) + ' ' + s.physMin + ' ~ ' + s.physMax + ' ' + esc(s.unit || '') + ' (폭 ' + (s.physMax - s.physMin).toFixed(1) + ')').join(' · ') + '</div>';
+    const sgn = v => (v > 0 ? '+' : '') + v;
+    let html = '<div>채널별 잘림 한계(µV): ' + h0.eeg.slice(0, S.nCh).map(s =>
+      esc(s.label) + ' ' + sgn(s.physMin) + ' ~ ' + sgn(s.physMax)).join(' · ') + '</div>';
+    const step = Math.abs(h0.eeg[0].scale);
+    html += '<div>저장 단계: ' + (step >= 0.1 ? step.toFixed(2) : step.toPrecision(2)) + ' µV (이보다 작은 변화는 구분되지 않습니다)</div>';
+    if (step >= 1) msgs.push('이 기록은 ' + step.toFixed(2) + ' µV 단계로 저장되어 있습니다. 진폭이 몇 µV뿐인 낮은 뇌파는 계단 모양으로 보이고 DSA가 실제보다 평평하게 나올 수 있습니다.');
+    showNotes(msgs);
     html += '<div>전체 잘림 비율: ' + clipPct.toFixed(2) + '%</div>';
     html += fl.map(f => '<div>' + esc(f.name) + ' — ' + fmtDate(f.startMs) + ' ' + fmtTime(f.startMs, true) + ', ' +
       fmtDur(f.h.durationSec) + ', ' + f.h.fs.toFixed(3) + ' Hz</div>').join('');
@@ -512,21 +691,42 @@
     return null;
   }
 
-  async function loadRaw() {
-    const my = ++S.rawToken;
+  /* 지금 들고 있는 원본 구간이 현재 쪽을 덮는가 */
+  function rawCovers() {
+    const r = S.raw, f = fileAt(S.rawT);
+    if (!r || !f) return !r && !f;
+    if (r.f !== f) return false;
+    const a = (S.rawT - f.startMs) / 1000 * r.fs, b = a + pageMs() / 1000 * r.fs;
+    const total = f.h.nRecords * f.h.spr;
+    return (r.first === 0 || r.first <= a - 2 * r.fs) && r.first + r.len >= Math.min(total, b);
+  }
+
+  /* 끌어서 넘길 때 끊기지 않도록 현재 쪽의 앞뒤 한 쪽씩을 함께 읽어 둔다 */
+  async function loadRawOnce() {
     const f = fileAt(S.rawT);
     if (!f) { S.raw = null; drawRaw(); return; }
     const h = f.h, fs = h.fs, spr = h.spr;
+    const pageN = pageMs() / 1000 * fs;
     const sT = (S.rawT - f.startMs) / 1000 * fs;
-    const sA = Math.max(0, Math.floor(sT) - Math.round(4 * fs));        // 필터가 안정될 여유 4초
-    const sB = Math.min(h.nRecords * spr, Math.ceil(sT + pageMs() / 1000 * fs) + 2);
+    const sA = Math.max(0, Math.floor(sT - pageN) - Math.round(4 * fs));  // 필터가 안정될 여유 4초
+    const sB = Math.min(h.nRecords * spr, Math.ceil(sT + 2 * pageN) + 2);
     const r0 = Math.floor(sA / spr), r1 = Math.min(h.nRecords, Math.ceil(sB / spr));
     if (r1 <= r0) { S.raw = null; drawRaw(); return; }
-    const buf = await f.src.slice(h.headerBytes + r0 * h.recordBytes, h.headerBytes + r1 * h.recordBytes);
-    if (my !== S.rawToken) return;
+    let buf;
+    try { buf = await f.src.slice(h.headerBytes + r0 * h.recordBytes, h.headerBytes + r1 * h.recordBytes); }
+    catch (e) { S.raw = null; drawRaw('파일을 읽지 못했습니다. USB를 뺐다면 다시 꽂거나 앱에 저장된 기록을 여세요'); return; }
+    if (S.files.indexOf(f) < 0) return;                                    // 그 사이 다른 기록을 열었음
     const dig = EDF.decodeRecords(buf, h, r1 - r0);
-    S.raw = { f: f, fs: fs, first: r0 * spr, ch: dig.slice(0, S.nCh).map((d, i) => EDF.toPhysical(d, h.eeg[i])) };
+    const ch = dig.slice(0, S.nCh).map((d, i) => EDF.toPhysical(d, h.eeg[i]));
+    S.raw = { f: f, fs: fs, first: r0 * spr, len: ch[0].x.length, ch: ch };
     drawRaw();
+  }
+  async function loadRaw() {
+    if (S.rawBusy) { S.rawAgain = true; return; }
+    S.rawBusy = true;
+    try {
+      do { S.rawAgain = false; await loadRawOnce(); } while (S.rawAgain);
+    } finally { S.rawBusy = false; }
   }
 
   function traces() {
@@ -538,7 +738,9 @@
     else if (m === 'ap') { if (L.length > 1) defs.push([L[0], L[1]]); if (R.length > 1) defs.push([R[0], R[1]]); }
     if (!defs.length) defs = S.labels.map((l, i) => [i, -1]);
     const hp = Number($('hp').value), lp = Number($('lp').value), notch = $('notch').checked ? 60 : 0;
-    return defs.map(d => {
+    const key = [m, hp, lp, notch].join('|');
+    if (S.trc && S.trc.raw === raw && S.trc.key === key) return S.trc.tr;       // 끌어 넘길 때마다 다시 거르지 않는다
+    const tr = defs.map(d => {
       const a = raw.ch[d[0]], x = new Float32Array(a.x), clip = new Uint8Array(a.clip);
       if (d[1] >= 0) {
         const b = raw.ch[d[1]];
@@ -547,15 +749,17 @@
       DSP.displayFilter(x, raw.fs, hp, lp, notch);
       return { label: d[1] >= 0 ? S.labels[d[0]] + '−' + S.labels[d[1]] : S.labels[d[0]], color: COLORS[d[0]], x: x, clip: clip };
     });
+    S.trc = { raw: raw, key: key, tr: tr };
+    return tr;
   }
 
-  function drawRaw() {
+  function drawRaw(msg) {
     const f = fit($('raw')), ctx = f.ctx, w = f.w, h = f.h;
     ctx.fillStyle = '#0a0d12'; ctx.fillRect(0, 0, w, h);
     if (!S.tl) return;
     const pageS = pageMs() / 1000;
     $('rawinfo').textContent = fmtDate(S.rawT) + ' ' + fmtTime(S.rawT, true) + ' ~ ' + fmtTime(S.rawT + pageMs(), true) +
-      (S.raw ? ' · ' + S.raw.f.name : '');
+      (S.raw ? ' · ' + S.raw.f.name + ' (' + (S.files.indexOf(S.raw.f) + 1) + '/' + S.files.length + ')' : '');
     // 1초 격자
     const phase = (S.rawT % 1000) / 1000;
     ctx.font = '10px system-ui, sans-serif'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'center';
@@ -569,7 +773,7 @@
     ctx.textAlign = 'left';
     if (!S.raw) {
       ctx.fillStyle = '#93a1b1'; ctx.font = '14px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
-      ctx.fillText('이 시각에는 기록이 없습니다', w / 2, h / 2);
+      ctx.fillText(typeof msg === 'string' ? msg : (fileAt(S.rawT) ? '읽는 중…' : '이 시각에는 기록이 없습니다'), w / 2, h / 2);
       ctx.textAlign = 'left';
       return;
     }
@@ -614,15 +818,15 @@
     }
   }
 
-  function gotoRaw(t) {
+  function gotoRaw(t, scrub) {
     const tl = S.tl;
     S.rawT = Math.max(tl.t0, Math.min(t, tl.tEnd - 1000));
-    if (!fileAt(S.rawT)) {                    // 공백에서 시작하지만 쪽 안에 기록이 시작되면 그 시작점으로
+    if (!scrub && !fileAt(S.rawT)) {                    // 공백에서 시작하지만 쪽 안에 기록이 시작되면 그 시작점으로
       const nx = S.files.find(f => f.startMs > S.rawT && f.startMs < S.rawT + pageMs());
       if (nx) S.rawT = nx.startMs;
     }
     if (keepCursorVisible()) { drawDSA(); drawTrend(); } else { drawCursor(); drawTrend(); }
-    loadRaw();
+    if (rawCovers()) drawRaw(); else loadRaw();
   }
   function pageBy(dir) {
     if (!S.tl) return;
@@ -656,58 +860,131 @@
     raf = requestAnimationFrame(() => { raf = 0; drawDSA(); drawTrend(); });
   }
 
-  function bindDSA() {
-    const ov = $('dsaov');
-    let drag = null;
-    ov.addEventListener('pointerdown', e => {
+  /* DSA·추세: 한 손가락 끌기 = 이동(전체 보기에서는 커서 이동), 두 손가락 = 확대·축소, 누르기 = 그 시각으로 */
+  function bindTimeline(el) {
+    const pts = new Map();
+    let g = null, scrubRaf = 0, scrubT = 0;
+    const tAt = cx => { const r = el.getBoundingClientRect(); return S.viewStart + (cx - r.left) / r.width * S.viewSpan; };
+    const two = () => { const a = Array.from(pts.values()); return [a[0].x, a[1].x]; };
+    el.addEventListener('pointerdown', e => {
       if (!S.tl) return;
-      drag = { x: e.clientX, y: e.clientY, start: S.viewStart, moved: false };
-      try { ov.setPointerCapture(e.pointerId); } catch (err) { /* 일부 브라우저는 지원하지 않음 */ }
+      pts.set(e.pointerId, { x: e.clientX });
+      try { el.setPointerCapture(e.pointerId); } catch (err) { /* 일부 브라우저는 지원하지 않음 */ }
+      if (pts.size === 1) g = { mode: 'one', x: e.clientX, start: S.viewStart, moved: false, pan: S.viewSpan < totalSpan() - 1000 };
+      else if (pts.size === 2) {
+        const xs = two();
+        g = { mode: 'pinch', d0: Math.max(24, Math.abs(xs[0] - xs[1])), span0: S.viewSpan, tMid: tAt((xs[0] + xs[1]) / 2) };
+      }
     });
-    ov.addEventListener('pointermove', e => {
-      if (!drag) return;
-      const dx = e.clientX - drag.x;
-      if (!drag.moved && Math.abs(dx) < 8) return;
-      drag.moved = true;
-      const w = ov.getBoundingClientRect().width;
-      S.viewStart = drag.start - dx / w * S.viewSpan;
-      clampView();
-      schedule();
+    el.addEventListener('pointermove', e => {
+      const p = pts.get(e.pointerId);
+      if (!g || !p) return;
+      p.x = e.clientX;
+      const r = el.getBoundingClientRect();
+      if (g.mode === 'pinch') {
+        if (pts.size < 2) return;
+        const xs = two(), d = Math.max(24, Math.abs(xs[0] - xs[1]));
+        const fx = ((xs[0] + xs[1]) / 2 - r.left) / r.width;
+        S.viewSpan = Math.max(60000, Math.min(totalSpan(), g.span0 * g.d0 / d));
+        S.viewStart = g.tMid - fx * S.viewSpan;
+        clampView();
+        schedule();
+        return;
+      }
+      const dx = e.clientX - g.x;
+      if (!g.moved && Math.abs(dx) < 8) return;
+      g.moved = true;
+      if (g.pan) {
+        S.viewStart = g.start - dx / r.width * S.viewSpan;
+        clampView();
+        schedule();
+      } else {
+        scrubT = tAt(e.clientX) - pageMs() / 2;
+        if (!scrubRaf) scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; gotoRaw(scrubT, true); });
+      }
     });
     const end = e => {
-      if (!drag) return;
-      const d = drag; drag = null;
+      pts.delete(e.pointerId);
+      if (!g) return;
+      if (g.mode === 'pinch') { if (pts.size === 0) g = null; return; }
+      const d = g; g = null;
       if (d.moved || e.type === 'pointercancel') return;
-      const r = ov.getBoundingClientRect();
-      const t = S.viewStart + (e.clientX - r.left) / r.width * S.viewSpan;
-      gotoRaw(t - pageMs() / 2);
+      gotoRaw(tAt(e.clientX) - pageMs() / 2);
     };
-    ov.addEventListener('pointerup', end);
-    ov.addEventListener('pointercancel', end);
-    ov.addEventListener('wheel', e => {
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('wheel', e => {
       if (!S.tl) return;
       e.preventDefault();
-      const r = ov.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width;
-      const tAt = S.viewStart + fx * S.viewSpan;
+      const r = el.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width;
+      const t = S.viewStart + fx * S.viewSpan;
       const k = e.deltaY > 0 ? 1.25 : 0.8;
       S.viewSpan = Math.max(60000, Math.min(totalSpan(), S.viewSpan * k));
-      S.viewStart = tAt - fx * S.viewSpan;
+      S.viewStart = t - fx * S.viewSpan;
       clampView();
       schedule();
     }, { passive: false });
   }
 
+  /* 원본 뇌파: 손가락을 따라 연속으로 움직인다 */
   function bindRaw() {
     const cv = $('raw');
-    let st = null;
-    cv.addEventListener('pointerdown', e => { st = { x: e.clientX, y: e.clientY }; });
-    cv.addEventListener('pointerup', e => {
-      if (!st) return;
-      const dx = e.clientX - st.x, dy = e.clientY - st.y;
-      st = null;
-      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) pageBy(dx < 0 ? 1 : -1);
+    let st = null, rafId = 0;
+    cv.addEventListener('pointerdown', e => {
+      if (!S.tl || st) return;
+      st = { id: e.pointerId, x: e.clientX, t: S.rawT, moved: false };
+      try { cv.setPointerCapture(e.pointerId); } catch (err) { /* 무시 */ }
     });
-    cv.addEventListener('pointercancel', () => { st = null; });
+    cv.addEventListener('pointermove', e => {
+      if (!st || e.pointerId !== st.id) return;
+      const dx = e.clientX - st.x;
+      if (!st.moved && Math.abs(dx) < 6) return;
+      st.moved = true;
+      const w = cv.getBoundingClientRect().width;
+      S.rawT = Math.max(S.tl.t0, Math.min(st.t - dx / w * pageMs(), S.tl.tEnd - 1000));
+      if (!rafId) rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (rawCovers()) drawRaw(); else { drawRaw(); loadRaw(); }
+        drawCursor();
+      });
+    });
+    const end = e => {
+      if (!st || e.pointerId !== st.id) return;
+      const moved = st.moved;
+      st = null;
+      if (!moved) return;
+      if (keepCursorVisible()) drawDSA(); else drawCursor();
+      drawTrend();
+      if (!rawCovers()) loadRaw();
+    };
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+  }
+
+  /* 이전·다음 파일의 처음으로 */
+  function fileStep(dir) {
+    if (!S.tl) return;
+    let i = S.files.indexOf(fileAt(S.rawT));
+    if (i < 0) {                                              // 공백에 있으면 가장 가까운 앞 파일을 기준으로
+      i = -1;
+      S.files.forEach((f, k) => { if (f.startMs <= S.rawT) i = k; });
+      if (dir < 0) i += 1;
+    }
+    const nx = S.files[i + dir];
+    if (!nx) {
+      $('rawinfo').textContent = S.files.length === 1
+        ? '파일을 하나만 열었습니다. ‘폴더’로 열거나 ‘파일’에서 여러 개를 함께 고르면 다음 파일로 바로 넘어갑니다.'
+        : (dir > 0 ? '마지막 파일입니다.' : '첫 파일입니다.');
+      return;
+    }
+    S.rawT = nx.startMs;
+    if (S.viewSpan < totalSpan() - 1000) {                    // 확대해 보고 있으면 그 파일이 화면에 들어오게
+      const dur = nx.endMs - nx.startMs;
+      S.viewStart = dur <= S.viewSpan ? nx.startMs - (S.viewSpan - dur) / 2 : nx.startMs;
+      clampView();
+    }
+    drawDSA(); drawTrend();
+    loadRaw();
   }
 
   const PREFS = ['span', 'rows', 'fmax', 'metric', 'page', 'gain', 'montage', 'hp', 'lp'];
@@ -733,19 +1010,19 @@
     loadPrefs();
     $('file').addEventListener('change', e => {
       const list = Array.from(e.target.files || []);
-      if (list.length) loadSources(list.map(fileSource));
+      if (list.length) openSources(list.map(fileSource), { origin: 'file' });
       e.target.value = '';
     });
     $('demo').addEventListener('click', async () => {
       setStatus('데모 자료를 만드는 중…');
       await tick();
-      loadSources(Demo.makeDemo().map(d => bufferSource(d.name, d.buffer)));
+      openSources(Demo.makeDemo().map(d => bufferSource(d.name, d.buffer)), { origin: 'demo' });
     });
     document.addEventListener('dragover', e => e.preventDefault());
     document.addEventListener('drop', e => {
       e.preventDefault();
       const list = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-      if (list.length) loadSources(list.map(fileSource));
+      if (list.length) openSources(list.map(fileSource), { origin: 'file' });
     });
     const on = (id, fn) => $(id).addEventListener('change', () => { savePrefs(); if (S.tl) fn(); });
     on('span', () => { applySpan(); drawDSA(); drawTrend(); });
@@ -754,6 +1031,16 @@
     on('sef', drawDSA);
     on('metric', drawTrend);
     on('page', () => { keepCursorVisible(); drawDSA(); drawTrend(); loadRaw(); });
+    $('session').addEventListener('change', () => showSession(Number($('session').value)));
+    $('fprev').addEventListener('click', () => fileStep(-1));
+    $('fnext').addEventListener('click', () => fileStep(1));
+    $('libclear').addEventListener('click', clearLibrary);
+    if (window.showDirectoryPicker) {
+      $('dir').hidden = false;
+      $('dir').addEventListener('click', pickDir);
+      $('redir').addEventListener('click', reopenDir);
+      if (hasStore()) Store.get('dir').then(h => { if (h && h.name) showRedir(h.name); }).catch(() => { /* 무시 */ });
+    }
     ['gain', 'montage', 'hp', 'lp', 'notch'].forEach(id => on(id, drawRaw));
     const db = () => {
       const lo = Number($('dblo').value), hi = Number($('dbhi').value);
@@ -769,14 +1056,16 @@
       if (e.key === 'ArrowRight') pageBy(1);
       else if (e.key === 'ArrowLeft') pageBy(-1);
     });
-    bindDSA();
+    bindTimeline($('dsaov'));
+    bindTimeline($('trend'));
     bindRaw();
     let rt = 0;
     window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (S.tl) drawAll(); }, 120); });
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       navigator.serviceWorker.register('sw.js').catch(() => { /* 오프라인 저장 실패는 무시 */ });
     }
-    window.SedlineApp = { state: S, loadSources: loadSources, bufferSource: bufferSource, gotoRaw: gotoRaw };
+    window.SedlineApp = { state: S, loadSources: loadSources, openSources: openSources, bufferSource: bufferSource, gotoRaw: gotoRaw, fileStep: fileStep };
+    if (!/[?&]fresh\b/.test(location.search)) restoreLibrary();
   }
   init();
 })();

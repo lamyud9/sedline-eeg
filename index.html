@@ -16,13 +16,17 @@
 <header>
   <h1>SedLine EEG 뷰어</h1>
   <div class="hbtn">
-    <label class="btn primary" for="file">EDF 열기</label>
+    <button class="btn" id="redir" type="button" hidden></button>
+    <button class="btn primary" id="dir" type="button" hidden>폴더</button>
+    <label class="btn primary" for="file">파일</label>
     <input id="file" type="file" multiple hidden>
     <button class="btn" id="demo" type="button">데모</button>
   </div>
 </header>
 
-<div id="status" class="status">USB에서 받은 <b>edf</b> 폴더의 파일을 여러 개 한꺼번에 선택하세요. 파일은 이 기기 안에서만 처리되고 어디로도 전송되지 않습니다.</div>
+<div id="status" class="status"><b>폴더</b>: USB의 <b>edf</b> 폴더(또는 그 안의 Root_… 폴더)를 통째로 엽니다. 한 번 고르면 위치를 기억합니다.<br><b>파일</b>: 파일을 여러 개 골라 엽니다.<br>연 기록은 이 기기 안에 저장되어 다음에는 바로 보입니다. 어디로도 전송되지 않습니다.</div>
+<div class="row" id="sesrow" hidden><span class="lbl">기록</span><select id="session" title="기록 고르기"></select></div>
+<div id="libinfo" class="libinfo" hidden></div>
 <div id="progress" class="progress" hidden><div id="bar"></div></div>
 <div id="warn" class="warn" hidden></div>
 
@@ -49,7 +53,7 @@
       <span>~</span>
       <input id="dbhi" type="number" step="1" inputmode="decimal">
       <button class="btn mini" id="dbauto" type="button">자동</button>
-      <span class="hint">끌기: 이동 · 누르기: 그 시각의 원본 뇌파</span>
+      <span class="hint">누르기·끌기: 그 시각으로 · 두 손가락: 확대</span>
     </div>
     <div class="cvwrap" id="dsawrap"><canvas id="dsa"></canvas><canvas id="dsaov" class="ov"></canvas></div>
     <div class="row">
@@ -70,13 +74,15 @@
   <section>
     <div class="row">
       <h2>원본 뇌파</h2>
+      <button class="btn mini" id="fprev" type="button" aria-label="이전 파일">⏮ 파일</button>
       <button class="btn mini" id="prev" type="button" aria-label="이전 쪽">◀</button>
       <button class="btn mini" id="next" type="button" aria-label="다음 쪽">▶</button>
+      <button class="btn mini" id="fnext" type="button" aria-label="다음 파일">파일 ⏭</button>
       <select id="page" title="한 쪽 길이">
         <option value="5">5초</option><option value="10" selected>10초</option><option value="15">15초</option><option value="30">30초</option>
       </select>
       <select id="gain" title="세로 범위">
-        <option value="25">±25 µV</option><option value="50">±50 µV</option><option value="100" selected>±100 µV</option>
+        <option value="5">±5 µV</option><option value="10">±10 µV</option><option value="25">±25 µV</option><option value="50">±50 µV</option><option value="100" selected>±100 µV</option>
         <option value="200">±200 µV</option><option value="500">±500 µV</option>
       </select>
     </div>
@@ -99,8 +105,13 @@
   <details>
     <summary>파일 정보와 주의 사항</summary>
     <div id="fileinfo" class="fileinfo"></div>
+    <div class="row"><button class="btn mini" id="libclear" type="button">앱에 저장된 기록 지우기</button></div>
     <ul class="notes">
       <li>SedLine EDF는 원신호가 아니라 <b>화면에 표시되던 신호</b>입니다. 화면 진폭 설정보다 큰 파형은 잘려서 저장되며, 이 앱은 잘린 곳을 빨간색으로 표시할 뿐 복원하지 못합니다.</li>
+      <li>네 채널이 화면 하나의 세로축을 나눠 쓰므로 <b>채널마다 잘리는 한계가 다릅니다</b>. 예를 들어 10 µV/mm 설정에서 L1은 +65 µV, R2는 −62 µV에서 먼저 잘립니다. 한쪽 채널만 잘려 좌우 비대칭처럼 보일 수 있습니다.</li>
+      <li>진폭은 화면 설정에 따른 단계(10 µV/mm에서 1.67 µV)로 저장됩니다. 몇 µV 이하의 낮은 뇌파는 계단 모양으로 보입니다.</li>
+      <li>파일의 시각은 장비 시계 기준이며, 실제 시각과 수 분에서 수십 분 어긋난 기록이 있었습니다. 다른 장비와 시각을 맞춰 볼 때 주의하세요.</li>
+      <li>장비는 EDF를 150개(약 75시간)까지만 보관하고 오래된 것부터 지웁니다. 2~3일마다 내려받으세요.</li>
       <li>기록 중 화면 속도(mm/s)를 바꾸면 파일에 표시 없이 표본 속도가 달라져 주파수가 2배 또는 절반으로 보일 수 있습니다.</li>
       <li>원본 뇌파는 뇌파 관례대로 <b>음(−)전위가 위쪽</b>입니다. SedLine 화면과 위아래가 반대로 보이면 알려 주세요.</li>
       <li>DSA와 추세는 10초 단위로 계산합니다. 파일의 처음과 끝에 남는 10초 미만 구간은 부분 구간으로 표시됩니다.</li>
@@ -115,6 +126,7 @@
 <script src="edf.js"></script>
 <script src="dsp.js"></script>
 <script src="demo.js"></script>
+<script src="store.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

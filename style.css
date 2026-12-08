@@ -3,15 +3,21 @@
   --accent: #4fc3f7; --warn-bg: #3a2a12; --warn-text: #ffcc80;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--text);
   font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
   font-size: 15px; -webkit-text-size-adjust: 100%; }
 body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-header { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px;
   padding: 10px 12px; position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
 h1 { font-size: 17px; margin: 0; font-weight: 650; white-space: nowrap; }
 h2 { font-size: 14px; margin: 0 4px 0 0; font-weight: 650; color: var(--accent); white-space: nowrap; }
-.hbtn { display: flex; gap: 6px; }
+.hbtn { display: flex; flex-wrap: wrap; gap: 6px; }
+#redir { max-width: 150px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: inline-block; line-height: 34px; }
+#redir[hidden], #dir[hidden] { display: none; }
+.libinfo { padding: 0 12px 6px; font-size: 12.5px; color: var(--dim); }
+.lbl { font-size: 13px; color: var(--dim); }
+#session { flex: 1; min-width: 0; }
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text);
   font: inherit; cursor: pointer; user-select: none; -webkit-user-select: none; }
@@ -38,6 +44,7 @@ input[type=number] { width: 58px; }
 #rawwrap { height: 340px; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
 canvas.ov { cursor: crosshair; }
+#raw { cursor: grab; }
 .rawinfo { padding: 2px 12px; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .legend { display: inline-flex; flex-wrap: wrap; gap: 8px; font-size: 12.5px; color: var(--dim); }
 .legend i { display: inline-block; width: 10px; height: 3px; margin-right: 3px; vertical-align: middle; border-radius: 2px; }
