@@ -127,6 +127,19 @@
       <button class="btn mini" id="repsave" type="button">파일로 저장</button>
     </div>
     <div id="marklist" class="marklist"></div>
+    <details class="auto" id="autobox">
+      <summary>자동 후보 <span id="autosum" class="lbl"></span></summary>
+      <div class="row">
+        <select id="autolv" title="민감도">
+          <option value="hi">민감(많이 잡음)</option><option value="mid" selected>보통</option><option value="lo">엄격(적게 잡음)</option>
+        </select>
+        <select id="autosort" title="순서"><option value="time" selected>시간순</option><option value="score">종류별·큰 것부터</option></select>
+        <label class="chk"><input type="checkbox" id="autoshow" checked>DSA에 표시</label>
+      </div>
+      <div class="row" id="autochips"></div>
+      <div class="autonote">규칙으로 찾은 “확인할 곳”이며 진단이 아닙니다. 발작을 놓치거나 잡음을 잡을 수 있으니 반드시 원본 뇌파로 확인하세요. 누르면 그 시각으로 가고, ‘표시로’는 판독 표시로 옮깁니다.</div>
+      <div id="autolist" class="marklist autolist"></div>
+    </details>
     <div class="row"><textarea id="reptext" rows="4" placeholder="종합 소견을 적으세요. 자동으로 이 기기에 저장됩니다."></textarea></div>
     <div id="repmsg" class="libinfo" hidden></div>
   </section>
@@ -145,6 +158,7 @@
       <li>원본 뇌파는 뇌파 관례대로 <b>음(−)전위가 위쪽</b>입니다. SedLine 화면과 위아래가 반대로 보이면 알려 주세요.</li>
       <li>DSA와 추세는 10초 단위로 계산합니다. 파일의 처음과 끝에 남는 10초 미만 구간은 부분 구간으로 표시됩니다.</li>
       <li>억제비는 0.5초 창의 최대–최소가 10 µV 미만인 비율로 계산한 근사값입니다.</li>
+      <li>자동 후보의 기준(10초 단위): <b>파워 급증</b>은 왼쪽·오른쪽 각각 직전 30분 중앙값(기록의 처음 3분과 긴 공백 직후는 기록 전체 중앙값)보다 6 dB(민감 4.5, 엄격 9) 이상 높은 상태가 20초 이상, <b>좌우 비대칭</b>은 (오른쪽−왼쪽)/(합)이 ±50%(40, 65) 이상인 상태가 1분 이상, <b>억제</b>는 어느 한쪽이라도 억제비(1분 중앙값)가 20% 이상인 상태가 2분 이상이며 구간 평균이 90% 이상이면 ‘억제·저진폭’, 아니면 ‘버스트 억제 의심’, <b>잡음·신호 불량</b>은 한 채널이라도 표본의 20% 이상이 잘린 구간 가운데 파워 급증에 들지 않은 곳입니다. 진폭이 큰 발작은 이 장비에서 잘려 저장되므로 파워 급증에는 잘린 구간도 포함하고 “잘림”이라고 적습니다. 비대칭과 억제 계산에서는 잘린 구간을 뺍니다.</li>
       <li>표시와 종합 소견은 이 기기의 브라우저 안에만 저장됩니다. 브라우저 자료를 지우면 함께 사라지므로, 판독문은 복사하거나 파일로 저장해 두세요.</li>
       <li>전두부 4채널만 보므로 국소 발작은 보이지 않을 수 있습니다. 이 앱은 인증된 의료기기가 아니며 판독 보조용입니다.</li>
     </ul>

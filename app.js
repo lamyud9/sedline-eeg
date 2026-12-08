@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.2.0';
+  const VERSION = 'v1.3.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -202,6 +202,7 @@
     summarize(notes);
     drawAll();
     refreshReading();
+    runAuto();
     loadRaw();
     if (S.origin === 'file' || S.origin === 'folder') saveLibrary(files, tl, key, my);
     else if (S.origin === 'lib') libInfo('앱에 저장해 둔 기록입니다. 새 기록은 ‘폴더’나 ‘파일’로 여세요.');
@@ -623,7 +624,7 @@
     ctx.fillRect(Math.round(x0) - 1, 0, 2, f.h - AXIS_H);
     ctx.beginPath(); ctx.moveTo(x0 - 6, 0); ctx.lineTo(x0 + 6, 0); ctx.lineTo(x0, 8); ctx.closePath(); ctx.fill();
   }
-  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawMarksDSA(f.ctx, f.w, f.h); } }
+  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); } }
 
   /* ---------- 추세 ---------- */
   function metricSeries() {
@@ -1139,6 +1140,223 @@
     $('repsave').addEventListener('click', () => { storeReportText(); saveReportFile(); });
   }
 
+  /* ---------- 자동 후보: 10초 칸 지표에 단순한 규칙을 적용해 "확인할 곳"을 찾는다(진단 아님) ---------- */
+  const AUTO_KINDS = {
+    surge: { name: '파워 급증', color: '#ff5252', mark: 'sz' },
+    asym: { name: '좌우 비대칭', color: '#ffd54f', mark: 'etc' },
+    bs: { name: '버스트 억제 의심', color: '#4fc3f7', mark: 'bs' },
+    sup: { name: '억제·저진폭', color: '#90a4ae', mark: 'sup' },
+    art: { name: '잡음·신호 불량', color: '#a1887f', mark: 'art' }
+  };
+  // 민감도: 파워 상승(dB), 비대칭(%), 급증 최소 칸 수
+  const AUTO_LEVELS = { hi: { db: 4.5, asym: 40, minSurge: 2 }, mid: { db: 6, asym: 50, minSurge: 2 }, lo: { db: 9, asym: 65, minSurge: 3 } };
+  const AUTO_CLIP = 0.2;            // 한 채널이라도 표본의 20% 이상 잘린 칸은 잡음으로 본다
+  const AUTO_BASE_BINS = 180;       // 기준선: 직전 30분의 중앙값
+  let cands = [];
+  const autoOff = new Set();        // 목록에서 꺼 둔 종류
+
+  /* 참인 칸이 minLen개 이상 모인 구간 [b0, b1). maxGap칸 이하의 끊김은 잇되, 길이는 참인 칸만 센다 */
+  function findRuns(flag, minLen, maxGap) {
+    const runs = [];
+    let s = -1, last = -1, cnt = 0;
+    for (let b = 0; b <= flag.length; b++) {
+      const on = b < flag.length && flag[b] === 1;
+      if (on) { if (s < 0) { s = b; cnt = 0; } last = b; cnt++; }
+      else if (s >= 0 && (b === flag.length || b - last > maxGap)) {
+        if (cnt >= minLen) runs.push([s, last + 1]);
+        s = -1;
+      }
+    }
+    return runs;
+  }
+
+  function detectCandidates(levelKey) {
+    const tl = S.tl, lv = AUTO_LEVELS[levelKey] || AUTO_LEVELS.mid, n = tl.nBins;
+    const L = [], R = [];
+    S.sides.forEach((s, i) => (s === 'L' ? L : R).push(i));
+    const ok = new Uint8Array(n);                         // 절반 이상 채워지고 잘림 비율을 아는 칸만 쓴다
+    const pL = new Float64Array(n).fill(NaN), pR = new Float64Array(n).fill(NaN);
+    const srL = new Float32Array(n).fill(NaN), srR = new Float32Array(n).fill(NaN), clip = new Float32Array(n);
+    const mean = (chs, k, b) => { let s = 0, m = 0; for (const c of chs) { const v = tl.met[c][k][b]; if (isFinite(v)) { s += v; m++; } } return m ? s / m : NaN; };
+    for (let b = 0; b < n; b++) {
+      if (!(tl.cov[b] >= 0.5)) continue;
+      let c = 0, known = false;
+      for (let k = 0; k < S.nCh; k++) { const q = tl.met[k].clip[b]; if (isFinite(q)) { known = true; if (q > c) c = q; } }
+      if (!known) continue;
+      ok[b] = 1; clip[b] = c;
+      pL[b] = mean(L, 'total', b); pR[b] = mean(R, 'total', b);
+      srL[b] = mean(L, 'sr', b); srR[b] = mean(R, 'sr', b);
+    }
+    const clean = b => ok[b] === 1 && clip[b] < AUTO_CLIP;
+    const tOf = b => tl.t0 + b * BIN_MS;
+    const out = [];
+    const push = (kind, r, side, detail, score) => out.push({ kind: kind, t0: tOf(r[0]), t1: Math.min(tl.tEnd, tOf(r[1])), side: side, detail: detail, score: score });
+
+    // 1) 파워 급증: 직전 30분(시간 기준) 중앙값보다 lv.db 이상 높은 상태가 이어짐. 쪽별로 찾은 뒤 겹치면 합친다.
+    //    잘린 칸도 포함한다: 진폭이 큰 발작은 이 장비에서 잘려 저장되기 때문.
+    //    직전 30분에 쓸 칸이 3분어치(18칸)보다 적으면(기록의 처음, 긴 공백 직후) 그 쪽 기록 전체의 중앙값을 기준으로 쓴다.
+    const rise = { L: new Float32Array(n).fill(NaN), R: new Float32Array(n).fill(NaN) };
+    const inS = { L: new Uint8Array(n), R: new Uint8Array(n) };
+    for (const side of ['L', 'R']) {
+      const p = side === 'L' ? pL : pR, db = new Float32Array(n).fill(NaN), all = [];
+      for (let b = 0; b < n; b++) if (ok[b] && p[b] > 0) { db[b] = 10 * Math.log10(p[b]); all.push(db[b]); }
+      if (all.length < 6) continue;
+      const gmed = median(all);
+      const f = new Uint8Array(n);
+      let win = [];                                     // 직전 30분 안의 [칸 번호, dB]
+      for (let b = 0; b < n; b++) {
+        if (isNaN(db[b])) continue;
+        while (win.length && win[0][0] < b - AUTO_BASE_BINS) win.shift();
+        const base = win.length >= 18 ? median(win.map(w => w[1])) : gmed;
+        rise[side][b] = db[b] - base;
+        if (rise[side][b] >= lv.db) f[b] = 1;
+        win.push([b, db[b]]);
+      }
+      for (const r of findRuns(f, lv.minSurge, 1)) for (let b = r[0]; b < r[1]; b++) inS[side][b] = 1;
+    }
+    const inSurge = new Uint8Array(n);
+    for (let b = 0; b < n; b++) inSurge[b] = inS.L[b] | inS.R[b];
+    for (const r of findRuns(inSurge, 1, 1)) {
+      let nl = 0, nr = 0, mx = 0, cmx = 0;
+      for (let b = r[0]; b < r[1]; b++) {
+        nl += inS.L[b]; nr += inS.R[b];
+        if (inS.L[b] && rise.L[b] > mx) mx = rise.L[b];
+        if (inS.R[b] && rise.R[b] > mx) mx = rise.R[b];
+        if (clip[b] > cmx) cmx = clip[b];
+      }
+      const side = nl && nr ? '양측' : nl ? '왼쪽' : '오른쪽';
+      const pf = peakFreq(side === '왼쪽' ? L : side === '오른쪽' ? R : L.concat(R), r[0], r[1], inSurge);
+      push('surge', r, side, '기준보다 +' + mx.toFixed(0) + ' dB' + (pf ? ', 주 주파수 약 ' + pf.toFixed(1) + ' Hz' : '') +
+        (cmx >= AUTO_CLIP ? ', 잘림 최대 ' + Math.round(cmx * 100) + '%(큰 진폭 또는 잡음)' : ''), mx * Math.sqrt(r[1] - r[0]));
+    }
+
+    // 잡음·신호 불량: 잘림이 많은 칸 가운데 파워 급증 후보에 들지 않은 곳
+    const fArt = new Uint8Array(n);
+    for (let b = 0; b < n; b++) if (ok[b] && clip[b] >= AUTO_CLIP && !inSurge[b]) fArt[b] = 1;
+    for (const r of findRuns(fArt, 1, 6)) {
+      let mx = 0; for (let b = r[0]; b < r[1]; b++) if (clip[b] > mx) mx = clip[b];
+      push('art', r, '불명', '잘린 표본 최대 ' + Math.round(mx * 100) + '%', mx);
+    }
+
+    // 2) 좌우 비대칭: 같은 방향으로 1분 이상(잘림이 많은 칸은 뺀다)
+    for (const sign of [1, -1]) {
+      const f = new Uint8Array(n), a = new Float32Array(n);
+      for (let b = 0; b < n; b++) {
+        if (!clean(b) || !(pL[b] >= 0) || !(pR[b] >= 0) || !(pL[b] + pR[b] > 0)) continue;
+        a[b] = (pR[b] - pL[b]) / (pR[b] + pL[b]) * 100;
+        if (a[b] * sign >= lv.asym) f[b] = 1;
+      }
+      for (const r of findRuns(f, 6, 1)) {
+        const v = []; for (let b = r[0]; b < r[1]; b++) if (f[b]) v.push(a[b]);
+        const m = median(v);
+        push('asym', r, sign > 0 ? '왼쪽' : '오른쪽', (sign > 0 ? '왼쪽' : '오른쪽') + ' 파워가 낮음(비대칭 ' + (m > 0 ? '+' : '') + m.toFixed(0) + '%)', Math.abs(m) * Math.sqrt(r[1] - r[0]) / 10);
+      }
+    }
+
+    // 3) 억제·버스트 억제: 쪽별 억제비의 1분 이동 중앙값이 어느 한쪽이라도 20% 이상인 상태가 2분 이상.
+    //    두 쪽 모두 구간 평균 20% 이상이면 '양측'. 해당 쪽 평균이 90% 이상이면 '억제·저진폭', 아니면 '버스트 억제 의심'
+    const smooth = src => {
+      const o = new Float32Array(n).fill(NaN);
+      for (let b = 0; b < n; b++) {
+        if (!clean(b) || isNaN(src[b])) continue;
+        const w = [];
+        for (let k = Math.max(0, b - 3); k <= Math.min(n - 1, b + 3); k++) if (clean(k) && !isNaN(src[k])) w.push(src[k]);
+        o[b] = median(w);
+      }
+      return o;
+    };
+    const sL = smooth(srL), sR = smooth(srR), fSr = new Uint8Array(n);
+    for (let b = 0; b < n; b++) if (sL[b] >= 0.2 || sR[b] >= 0.2) fSr[b] = 1;
+    const avgOf = (src, r) => { let s = 0, m = 0; for (let b = r[0]; b < r[1]; b++) if (fSr[b] && !isNaN(src[b])) { s += src[b]; m++; } return m ? s / m : NaN; };
+    const pct = v => (isNaN(v) ? '자료 없음' : Math.round(100 * v) + '%');
+    for (const r of findRuns(fSr, 12, 6)) {
+      const aL = avgOf(srL, r), aR = avgOf(srR, r);
+      const inL = aL >= 0.2, inR = aR >= 0.2;
+      if (!inL && !inR) continue;
+      const side = inL && inR ? '양측' : inL ? '왼쪽' : '오른쪽';
+      const lvl = inL && inR ? (aL + aR) / 2 : inL ? aL : aR;
+      push(lvl >= 0.9 ? 'sup' : 'bs', r, side, '억제비 평균 왼쪽 ' + pct(aL) + ', 오른쪽 ' + pct(aR), (r[1] - r[0]) / 60);
+    }
+    out.sort((x, y) => x.t0 - y.t0);
+    return out;
+  }
+  function median(a) {
+    if (!a.length) return NaN;
+    const s = Float64Array.from(a).sort(), k = s.length;
+    return k % 2 ? s[(k - 1) / 2] : (s[k / 2 - 1] + s[k / 2]) / 2;
+  }
+  /* 후보에 든 칸(mask)의 평균 스펙트럼(1~30 Hz)에서 1/f 기울기를 덜어 낸 뒤 가장 두드러진 주파수 */
+  function peakFreq(chs, b0, b1, mask) {
+    const tl = S.tl, g0 = Math.round(1 / DSP.GRID.df), g1 = Math.min(NF - 1, Math.round(30 / DSP.GRID.df));
+    let best = 0, bestV = -1;
+    for (let g = g0; g <= g1; g++) {
+      let s = 0, m = 0;
+      for (const c of chs) for (let b = b0; b < b1; b++) { if (mask && !mask[b]) continue; const v = tl.spec[c][b * NF + g]; if (v) { s += POW[v]; m++; } }
+      if (!m) continue;
+      const v = s / m * (g * DSP.GRID.df);
+      if (v > bestV) { bestV = v; best = g * DSP.GRID.df; }
+    }
+    return best;
+  }
+
+  function runAuto() {
+    if (!S.tl) return;
+    cands = detectCandidates($('autolv').value);
+    renderAuto();
+    drawCursor();
+  }
+  function shownCands() { return $('autoshow').checked ? cands.filter(c => !autoOff.has(c.kind)) : []; }
+  function renderAuto() {
+    const cnt = {};
+    for (const c of cands) cnt[c.kind] = (cnt[c.kind] || 0) + 1;
+    $('autochips').innerHTML = Object.keys(AUTO_KINDS).map(k =>
+      '<button type="button" class="chip' + (autoOff.has(k) ? ' off' : '') + '" data-kind="' + k + '"><i style="background:' + AUTO_KINDS[k].color + '"></i>' +
+      AUTO_KINDS[k].name + ' ' + (cnt[k] || 0) + '</button>').join('');
+    const list = cands.filter(c => !autoOff.has(c.kind));
+    if ($('autosort').value === 'score') list.sort((x, y) => (x.kind === y.kind ? y.score - x.score : Object.keys(AUTO_KINDS).indexOf(x.kind) - Object.keys(AUTO_KINDS).indexOf(y.kind)));
+    const MAXROWS = 200;
+    $('autolist').innerHTML = (list.length ? list.slice(0, MAXROWS).map(c => {
+      const i = cands.indexOf(c), k = AUTO_KINDS[c.kind];
+      return '<div class="mark" data-i="' + i + '"><i style="background:' + k.color + '"></i><div class="mtxt"><b>' + k.name + '</b> · ' + esc(c.side) +
+        ' · ' + fmtSpan(c.t0, c.t1) + ' (' + fmtLen(c.t1 - c.t0) + ')<br>' + esc(c.detail) + '</div><button class="btn mini" data-act="mark" type="button">표시로</button></div>';
+    }).join('') : '<div class="mempty">이 기준에 걸린 곳이 없습니다.</div>') +
+      (list.length > MAXROWS ? '<div class="mempty">후보가 많아 앞의 ' + MAXROWS + '개만 보여 줍니다. 민감도를 ‘엄격’으로 바꾸거나 종류를 꺼 보세요.</div>' : '');
+    $('autosum').textContent = '후보 ' + list.length + '건';
+  }
+  function onAutoClick(e) {
+    const row = e.target.closest('.mark');
+    if (!row) return;
+    const c = cands[Number(row.dataset.i)];
+    if (!c) return;
+    gotoRaw(Math.max(S.tl.t0, c.t0 - pageMs() / 4));          // 시작 직전부터 보이게
+    if (e.target.dataset.act === 'mark') {
+      openEditor({ id: 0, t0: c.t0, t1: c.t1, type: AUTO_KINDS[c.kind].mark, side: c.side, note: '자동 후보(' + AUTO_KINDS[c.kind].name + '): ' + c.detail });
+    }
+    $('rawwrap').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  /* DSA 위쪽 가장자리에 후보를 얇은 띠로 */
+  function drawAutoDSA(ctx, w) {
+    for (const c of shownCands()) {
+      const x0 = (c.t0 - S.viewStart) / S.viewSpan * w, x1 = (c.t1 - S.viewStart) / S.viewSpan * w;
+      if (x1 < 0 || x0 > w) continue;
+      ctx.fillStyle = AUTO_KINDS[c.kind].color;
+      ctx.fillRect(x0, c.kind === 'surge' || c.kind === 'asym' ? 0 : 5, Math.max(2, x1 - x0), 4);
+    }
+  }
+  function bindAuto() {
+    $('autolv').addEventListener('change', () => { savePrefs(); runAuto(); });
+    $('autoshow').addEventListener('change', () => { savePrefs(); drawCursor(); });
+    $('autosort').addEventListener('change', () => { savePrefs(); renderAuto(); });
+    $('autochips').addEventListener('click', e => {
+      const b = e.target.closest('.chip');
+      if (!b) return;
+      const k = b.dataset.kind;
+      if (autoOff.has(k)) autoOff.delete(k); else autoOff.add(k);
+      renderAuto(); drawCursor();
+    });
+    $('autolist').addEventListener('click', onAutoClick);
+  }
+
   /* ---------- 그리기 묶음과 이벤트 ---------- */
   let raf = 0;
   function drawAll() { drawDSA(); drawTrend(); drawRaw(); }
@@ -1278,8 +1496,8 @@
     loadRaw();
   }
 
-  const PREFS = ['span', 'rows', 'fmax', 'metric', 'page', 'gain', 'montage', 'hp', 'lp'];
-  const CHECKS = ['sef', 'notch'];
+  const PREFS = ['span', 'rows', 'fmax', 'metric', 'page', 'gain', 'montage', 'hp', 'lp', 'autolv', 'autosort'];
+  const CHECKS = ['sef', 'notch', 'autoshow'];
   function savePrefs() {
     try {
       const o = {};
@@ -1351,12 +1569,13 @@
     bindTimeline($('trend'));
     bindRaw();
     bindReading();
+    bindAuto();
     let rt = 0;
     window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (S.tl) drawAll(); }, 120); });
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       navigator.serviceWorker.register('sw.js').catch(() => { /* 오프라인 저장 실패는 무시 */ });
     }
-    window.SedlineApp = { state: S, loadSources: loadSources, openSources: openSources, bufferSource: bufferSource, gotoRaw: gotoRaw, fileStep: fileStep };
+    window.SedlineApp = { state: S, loadSources: loadSources, openSources: openSources, bufferSource: bufferSource, gotoRaw: gotoRaw, fileStep: fileStep, detect: detectCandidates, cands: () => cands };
     if (!/[?&]fresh\b/.test(location.search)) restoreLibrary();
   }
   init();

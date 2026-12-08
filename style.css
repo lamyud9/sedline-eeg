@@ -72,3 +72,10 @@ textarea { line-height: 1.5; resize: vertical; }
 .mark > i { flex: none; width: 6px; align-self: stretch; border-radius: 3px; }
 .mtxt { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .mempty { padding: 8px 0; font-size: 13px; color: var(--dim); }
+details.auto { margin: 8px 12px; }
+.autonote { padding: 2px 12px 6px; font-size: 12.5px; line-height: 1.5; color: var(--warn-text); }
+.autolist { max-height: 320px; overflow-y: auto; }
+.chip { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 15px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.chip i { width: 9px; height: 9px; border-radius: 50%; }
+.chip.off { opacity: .4; text-decoration: line-through; }
