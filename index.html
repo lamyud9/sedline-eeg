@@ -99,6 +99,16 @@
       </select>
       <label class="chk"><input type="checkbox" id="notch" checked>60 Hz 제거</label>
     </div>
+    <div class="row">
+      <span class="lbl">바로가기</span>
+      <input id="jumpt" type="datetime-local" step="60" title="날짜와 시각">
+      <button class="btn mini primary" id="jumpgo" type="button">이동</button>
+      <button class="btn mini" id="jumpfirst" type="button">처음</button>
+      <button class="btn mini" id="jumpback" type="button">−1시간</button>
+      <button class="btn mini" id="jumpfwd" type="button">+1시간</button>
+      <button class="btn mini" id="jumplast" type="button">끝</button>
+    </div>
+    <div id="jumpmsg" class="rawinfo"></div>
     <div id="marked" class="marked" hidden>
       <div id="medrange" class="medrange"></div>
       <div class="row">

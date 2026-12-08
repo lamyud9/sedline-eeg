@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.3.0';
+  const VERSION = 'v1.4.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -202,6 +202,7 @@
     summarize(notes);
     drawAll();
     refreshReading();
+    setupJump();
     runAuto();
     loadRaw();
     if (S.origin === 'file' || S.origin === 'folder') saveLibrary(files, tl, key, my);
@@ -1470,6 +1471,44 @@
     cv.addEventListener('pointercancel', end);
   }
 
+  /* 날짜·시각 바로가기 */
+  const dtLocal = ms => { const d = new Date(ms); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + 'T' + p2(d.getHours()) + ':' + p2(d.getMinutes()); };
+  function setupJump() {
+    const el = $('jumpt');
+    el.min = dtLocal(S.tl.t0); el.max = dtLocal(S.tl.tEnd);
+    el.value = dtLocal(S.rawT);
+    $('jumpmsg').textContent = '';
+  }
+  function jumpTo(t) {
+    if (!S.tl) return;
+    if (!isFinite(t)) { $('jumpmsg').textContent = '날짜와 시각을 골라 주세요.'; return; }
+    const range = fmtSpan(S.files[0].startMs, S.tl.tEnd);
+    let msg = '';
+    if (t < S.files[0].startMs - 60000 || t >= S.tl.tEnd) {
+      $('jumpmsg').textContent = '이 기록의 범위(' + range + ') 밖입니다.' + (S.sessions.length > 1 ? ' 다른 날이면 위쪽 ‘기록’ 메뉴에서 고르세요.' : '');
+      return;
+    }
+    t = Math.max(t, S.files[0].startMs);
+    if (!fileAt(t)) {                                         // 기록이 비어 있는 시각: 그 뒤에 처음 시작하는 기록으로
+      const nx = S.files.find(f => f.startMs > t);
+      if (!nx) { $('jumpmsg').textContent = '그 시각 이후에는 기록이 없습니다.'; return; }
+      msg = '그 시각에는 기록이 없어 다음 기록의 시작(' + fmtTime(nx.startMs, true) + ')으로 갔습니다.';
+      t = nx.startMs;
+    }
+    $('jumpmsg').textContent = msg;
+    if (S.viewSpan < totalSpan() - 1000) { S.viewStart = t - S.viewSpan / 2; clampView(); drawDSA(); }
+    gotoRaw(t);
+    $('jumpt').value = dtLocal(S.rawT);
+  }
+  function bindJump() {
+    $('jumpgo').addEventListener('click', () => jumpTo(new Date($('jumpt').value).getTime()));
+    $('jumpt').addEventListener('keydown', e => { if (e.key === 'Enter') jumpTo(new Date($('jumpt').value).getTime()); });
+    $('jumpfirst').addEventListener('click', () => jumpTo(S.files.length ? S.files[0].startMs : NaN));
+    $('jumplast').addEventListener('click', () => { if (S.tl) jumpTo(Math.max(S.files[0].startMs, S.tl.tEnd - pageMs())); });
+    $('jumpback').addEventListener('click', () => { if (S.tl) jumpTo(Math.max(S.files[0].startMs, S.rawT - 3600000)); });
+    $('jumpfwd').addEventListener('click', () => { if (S.tl) jumpTo(Math.min(S.tl.tEnd - pageMs(), S.rawT + 3600000)); });
+  }
+
   /* 이전·다음 파일의 처음으로 */
   function fileStep(dir) {
     if (!S.tl) return;
@@ -1570,6 +1609,7 @@
     bindRaw();
     bindReading();
     bindAuto();
+    bindJump();
     let rt = 0;
     window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (S.tl) drawAll(); }, 120); });
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
