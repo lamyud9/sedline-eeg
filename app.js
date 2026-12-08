@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.7.0';
+  const VERSION = 'v1.8.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -15,7 +15,7 @@
 
   const S = {
     files: [], tl: null, nCh: 0, labels: [], sides: [], sideGuess: false,
-    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, newFrom: NaN, newAt: NaN, grab: false, rawBusy: false, rawAgain: false, trc: null,
+    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, newFrom: NaN, newAt: NaN, grab: false, hold: false, rawBusy: false, rawAgain: false, trc: null,
     viewStart: 0, viewSpan: 0, rawT: 0, raw: null, rawToken: 0, loadToken: 0,
     dbLo: -10, dbHi: 30
   };
@@ -646,8 +646,7 @@
     ctx.fillRect(Math.round(x0) - 1, 0, 2, f.h - AXIS_H);
     // 손잡이(끌어서 옮길 수 있음)
     ctx.fillStyle = S.grab ? '#4fc3f7' : '#fff';
-    ctx.strokeStyle = '#0a0d12'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(x0 - 10, 0); ctx.lineTo(x0 + 10, 0); ctx.lineTo(x0, 15); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x0 - 6, 0); ctx.lineTo(x0 + 6, 0); ctx.lineTo(x0, 8); ctx.closePath(); ctx.fill();
     if (S.grab) {
       const text = fmtTime(S.rawT, true);
       ctx.font = '700 13px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
@@ -669,6 +668,17 @@
     });
   }
   function drawEdge(ctx, w, h) {
+    if (S.hold) {                                             // 길게 눌러 화면 이동 중임을 알린다
+      ctx.strokeStyle = '#4fc3f7'; ctx.lineWidth = 3; ctx.strokeRect(1.5, 1.5, w - 3, h - AXIS_H - 3);
+      if (!S.edge) {
+        const text = '◀ 끌어서 시간 이동 ▶';
+        ctx.font = '600 13px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+        const tw = ctx.measureText(text).width + 20, y = (h - AXIS_H) / 2 - 14;
+        ctx.fillStyle = 'rgba(16,21,28,.85)'; ctx.fillRect(w / 2 - tw / 2, y, tw, 28);
+        ctx.fillStyle = '#4fc3f7'; ctx.fillText(text, w / 2, y + 14);
+        ctx.textAlign = 'left';
+      }
+    }
     const e = S.edge;
     if (!e) return;
     ctx.font = '600 13px system-ui, sans-serif'; ctx.textBaseline = 'middle';
@@ -1422,13 +1432,17 @@
     raf = requestAnimationFrame(() => { raf = 0; drawDSA(); drawTrend(); });
   }
 
-  /* DSA·추세: 한 손가락 끌기 = 이동(전체 보기에서는 커서 이동), 두 손가락 = 확대·축소, 누르기 = 그 시각으로 */
+  /* DSA·추세
+     누르기: 그 시각으로 · 끌기: 커서(막대)가 손가락을 따라감 · 길게 누른 뒤 끌기: 화면을 앞뒤 시간으로 이동
+     (끝을 넘겨 끌면 이전·다음 기록) · 두 손가락: 확대·축소 */
+  const HOLD_MS = 380;
   function bindTimeline(el) {
     const pts = new Map();
     let g = null, scrubRaf = 0, scrubT = 0;
     const tAt = cx => { const r = el.getBoundingClientRect(); return S.viewStart + (cx - r.left) / r.width * S.viewSpan; };
     const two = () => { const a = Array.from(pts.values()); return [a[0].x, a[1].x]; };
-    const one = (x, moved) => ({ mode: 'one', x: x, start: S.viewStart, moved: moved, over: 0 });
+    const setFlags = (grab, hold) => { if (S.grab !== grab || S.hold !== hold) { S.grab = grab; S.hold = hold; drawCursor(); } };
+    const stopTimer = () => { if (g && g.timer) { clearTimeout(g.timer); g.timer = 0; } };
     const setEdge = over => {                                 // over: 끝을 넘겨 끈 양(화면 너비 대비). 음수 = 더 앞(과거)쪽
       const dir = over <= -EDGE_SHOW ? -1 : over >= EDGE_SHOW ? 1 : 0;
       const ses = dir ? S.sessions[S.sesIdx + dir] : null;
@@ -1438,20 +1452,26 @@
         : (dir < 0 ? '더 앞의 기록이 없습니다' : '더 뒤의 기록이 없습니다') + (S.viewSpan >= totalSpan() - 1000 ? ' (지금 기록 전체가 보이는 중)' : '') };
       if ((S.edge && S.edge.text) !== (next && next.text)) { S.edge = next; drawCursor(); }
     };
+    const startPan = x => { g = { mode: 'pan', x: x, start: S.viewStart, moved: false, timer: 0 }; setFlags(false, true); };
+    el.addEventListener('contextmenu', e => e.preventDefault());       // 길게 눌러도 메뉴가 뜨지 않게
     el.addEventListener('pointerdown', e => {
       if (!S.tl) return;
       pts.set(e.pointerId, { x: e.clientX });
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* 일부 브라우저는 지원하지 않음 */ }
       if (pts.size === 1) {
-        const r = el.getBoundingClientRect();
-        const cx = r.left + (S.rawT - S.viewStart) / S.viewSpan * r.width;
-        // DSA의 커서(삼각형·흰 선) 근처에서 시작하면 커서를 끈다
-        if (el.id === 'dsaov' && Math.abs(e.clientX - cx) <= 22) { g = { mode: 'cursor', x: e.clientX, off: e.clientX - cx, moved: false }; S.grab = true; drawCursor(); }
-        else g = one(e.clientX, false);
+        g = { mode: 'wait', x: e.clientX, moved: false, timer: 0 };
+        const mine = g;
+        g.timer = setTimeout(() => {                           // 움직이지 않고 누르고 있으면 화면 이동으로 바뀐다
+          if (g !== mine || g.mode !== 'wait') return;
+          const p = Array.from(pts.values())[0];
+          startPan(p ? p.x : mine.x);
+          try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) { /* 진동 없는 기기 */ }
+        }, HOLD_MS);
       } else if (pts.size === 2) {
+        stopTimer();
         const xs = two();
         setEdge(0);
-        if (S.grab) { S.grab = false; drawCursor(); }
+        setFlags(false, false);
         g = { mode: 'pinch', d0: Math.max(24, Math.abs(xs[0] - xs[1])), span0: S.viewSpan, tMid: tAt((xs[0] + xs[1]) / 2) };
       }
     });
@@ -1471,53 +1491,52 @@
         return;
       }
       const dx = e.clientX - g.x;
+      if (g.mode === 'wait') {
+        if (Math.abs(dx) < 8) return;
+        stopTimer();
+        g.mode = 'cursor';                                     // 바로 끌면 커서(막대)를 옮긴다
+        setFlags(true, false);
+      }
       if (g.mode === 'cursor') {
-        if (!g.moved && Math.abs(dx) < 4) return;
         g.moved = true;
-        const px = e.clientX - g.off - r.left;                 // 커서가 놓일 화면 위치
+        const px = e.clientX - r.left;
         if (S.viewSpan < totalSpan() - 1000) {                 // 확대해 보는 중이면 가장자리에서 화면을 함께 민다
           if (px < 24) S.viewStart -= S.viewSpan * 0.02; else if (px > r.width - 24) S.viewStart += S.viewSpan * 0.02;
           clampView();
         }
-        scrubT = S.viewStart + Math.max(0, Math.min(r.width, px)) / r.width * S.viewSpan;
+        scrubT = S.viewStart + Math.max(0, Math.min(r.width, px)) / r.width * S.viewSpan - pageMs() / 2;
         if (!scrubRaf) scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; if (S.grab) { gotoRaw(scrubT, true); drawDSA(); } });
         return;
       }
-      if (!g.moved && Math.abs(dx) < 8) return;
+      // 화면 이동(길게 누른 뒤)
+      if (!g.moved && Math.abs(dx) < 4) return;
       g.moved = true;
       const want = g.start - dx / r.width * S.viewSpan;
       S.viewStart = want;
       clampView();
-      g.over = (want - S.viewStart) / S.viewSpan;             // 기록의 끝에 닿은 뒤 더 끈 양
-      setEdge(g.over);
+      setEdge((want - S.viewStart) / S.viewSpan);             // 기록의 끝에 닿은 뒤 더 끈 양
       schedule();
     });
     const end = e => {
       pts.delete(e.pointerId);
       if (!g) return;
-      if (g.mode === 'pinch') {                                // 한 손가락이 남으면 그 손가락으로 이어서 끈다
-        if (pts.size === 1) g = one(Array.from(pts.values())[0].x, true);
+      if (g.mode === 'pinch') {                                // 한 손가락이 남으면 그 손가락으로 화면 이동을 잇는다
+        if (pts.size === 1) startPan(Array.from(pts.values())[0].x);
         else if (pts.size === 0) g = null;
         return;
       }
+      stopTimer();
       const d = g; g = null;
-      if (d.mode === 'cursor') {
-        S.grab = false;
-        if (d.moved) gotoRaw(S.rawT); else gotoRaw(tAt(e.clientX) - pageMs() / 2);
-        drawCursor();
-        return;
-      }
       const edge = S.edge;
       setEdge(0);
+      setFlags(false, false);
+      if (d.mode === 'cursor') { gotoRaw(S.rawT); return; }
       if (e.type === 'pointercancel') return;
-      if (d.moved) {
-        if (edge && edge.ready) {                              // 앞 기록으로 가면 그 끝을, 뒤 기록으로 가면 그 처음을 보여 준다
-          const ses = S.sessions[S.sesIdx + edge.dir];
-          showSession(S.sesIdx + edge.dir, null, edge.dir < 0 ? ses.endMs - pageMs() : ses.startMs);
-        }
-        return;
+      if (d.mode === 'wait') { gotoRaw(tAt(e.clientX) - pageMs() / 2); return; }
+      if (d.moved && edge && edge.ready) {                     // 앞 기록으로 가면 그 끝을, 뒤 기록으로 가면 그 처음을 보여 준다
+        const ses = S.sessions[S.sesIdx + edge.dir];
+        showSession(S.sesIdx + edge.dir, null, edge.dir < 0 ? ses.endMs - pageMs() : ses.startMs);
       }
-      gotoRaw(tAt(e.clientX) - pageMs() / 2);
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
