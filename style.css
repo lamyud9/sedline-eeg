@@ -82,3 +82,4 @@ details.auto { margin: 8px 12px; }
 input[type=time] { min-height: 34px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--panel); color: var(--text); font: inherit; font-size: 14px; color-scheme: dark; max-width: 100%; }
 #jumpmsg:empty { display: none; }
+.linkbtn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }

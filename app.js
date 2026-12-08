@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.5.0';
+  const VERSION = 'v1.5.1';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -1594,6 +1594,16 @@
     $('jumpfwd').addEventListener('click', () => { if (S.tl) jumpTo(Math.min(S.tl.tEnd - pageMs(), S.rawT + 3600000)); });
   }
 
+  /* 새 판 받기: 앱 파일 캐시만 비우고 다시 읽는다. 저장해 둔 기록·표시·판독문은 그대로 둔다 */
+  async function forceUpdate() {
+    $('update').textContent = '확인 중…';
+    try {
+      if (window.caches) { const ks = await caches.keys(); await Promise.all(ks.filter(k => k.startsWith('sedline-eeg-')).map(k => caches.delete(k))); }
+      if (navigator.serviceWorker) { const regs = await navigator.serviceWorker.getRegistrations(); await Promise.all(regs.map(r => r.unregister())); }
+    } catch (e) { /* 그래도 다시 읽는다 */ }
+    location.replace(location.pathname + '?v=' + Date.now());
+  }
+
   /* 이전·다음 파일의 처음으로 */
   function fileStep(dir) {
     if (!S.tl) return;
@@ -1695,10 +1705,16 @@
     bindReading();
     bindAuto();
     bindJump();
+    $('update').addEventListener('click', forceUpdate);
     let rt = 0;
     window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (S.tl) drawAll(); }, 120); });
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-      navigator.serviceWorker.register('sw.js').catch(() => { /* 오프라인 저장 실패는 무시 */ });
+      const hadSW = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      // 새 판이 설치되면 한 번 자동으로 다시 읽는다(처음 설치할 때는 제외)
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } });
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => { reg.update().catch(() => { /* 오프라인 */ }); })
+        .catch(() => { /* 오프라인 저장 실패는 무시 */ });
     }
     window.SedlineApp = { state: S, loadSources: loadSources, openSources: openSources, bufferSource: bufferSource, gotoRaw: gotoRaw, fileStep: fileStep, detect: detectCandidates, cands: () => cands };
     if (!/[?&]fresh\b/.test(location.search)) restoreLibrary();
