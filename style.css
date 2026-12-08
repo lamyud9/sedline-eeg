@@ -62,3 +62,13 @@ footer { padding: 10px 12px 24px; font-size: 12px; color: var(--dim); text-align
   header { position: static; }
   #dsawrap { height: 220px; } #trendwrap { height: 90px; } #rawwrap { height: 260px; }
 }
+.marked { margin: 4px 12px; padding: 6px 0; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); }
+.medrange { padding: 2px 12px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+input[type=text], textarea { width: 100%; min-height: 36px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); color: var(--text); font: inherit; font-size: 15px; }
+textarea { line-height: 1.5; resize: vertical; }
+.marklist { margin: 4px 12px; }
+.mark { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.mark > i { flex: none; width: 6px; align-self: stretch; border-radius: 3px; }
+.mtxt { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.mempty { padding: 8px 0; font-size: 13px; color: var(--dim); }

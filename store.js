@@ -40,6 +40,8 @@ const Store = (function () {
     del: key => run('kv', 'readwrite', s => s.delete(key)),
     putFile: (name, blob) => run('files', 'readwrite', s => s.put(blob, name)),
     getFile: name => run('files', 'readonly', s => s.get(name)),
+    delFile: name => run('files', 'readwrite', s => s.delete(name)),
+    fileKeys: () => run('files', 'readonly', s => s.getAllKeys()),
     clearFiles: () => run('files', 'readwrite', s => s.clear())
   };
 })();

@@ -78,6 +78,7 @@
       <button class="btn mini" id="prev" type="button" aria-label="이전 쪽">◀</button>
       <button class="btn mini" id="next" type="button" aria-label="다음 쪽">▶</button>
       <button class="btn mini" id="fnext" type="button" aria-label="다음 파일">파일 ⏭</button>
+      <button class="btn mini primary" id="markadd" type="button">✎ 표시</button>
       <select id="page" title="한 쪽 길이">
         <option value="5">5초</option><option value="10" selected>10초</option><option value="15">15초</option><option value="30">30초</option>
       </select>
@@ -98,8 +99,36 @@
       </select>
       <label class="chk"><input type="checkbox" id="notch" checked>60 Hz 제거</label>
     </div>
+    <div id="marked" class="marked" hidden>
+      <div id="medrange" class="medrange"></div>
+      <div class="row">
+        <select id="mtype" title="소견 종류"></select>
+        <select id="mside" title="쪽"><option>양측</option><option>왼쪽</option><option>오른쪽</option><option>불명</option></select>
+      </div>
+      <div class="row">
+        <button class="btn mini" id="mstart" type="button">시작 = 지금 화면</button>
+        <button class="btn mini" id="mend" type="button">끝 = 지금 화면</button>
+      </div>
+      <div class="row"><input id="mnote" type="text" placeholder="메모(선택)" autocomplete="off"></div>
+      <div class="row">
+        <button class="btn mini primary" id="msave" type="button">저장</button>
+        <button class="btn mini" id="mcancel" type="button">취소</button>
+        <span class="lbl">구간이 길면 화면을 넘긴 뒤 ‘끝 = 지금 화면’</span>
+      </div>
+    </div>
     <div id="rawinfo" class="rawinfo"></div>
     <div class="cvwrap" id="rawwrap"><canvas id="raw"></canvas></div>
+  </section>
+
+  <section>
+    <div class="row">
+      <h2>판독</h2>
+      <button class="btn mini" id="repcopy" type="button">판독문 복사</button>
+      <button class="btn mini" id="repsave" type="button">파일로 저장</button>
+    </div>
+    <div id="marklist" class="marklist"></div>
+    <div class="row"><textarea id="reptext" rows="4" placeholder="종합 소견을 적으세요. 자동으로 이 기기에 저장됩니다."></textarea></div>
+    <div id="repmsg" class="libinfo" hidden></div>
   </section>
 
   <details>
@@ -116,6 +145,7 @@
       <li>원본 뇌파는 뇌파 관례대로 <b>음(−)전위가 위쪽</b>입니다. SedLine 화면과 위아래가 반대로 보이면 알려 주세요.</li>
       <li>DSA와 추세는 10초 단위로 계산합니다. 파일의 처음과 끝에 남는 10초 미만 구간은 부분 구간으로 표시됩니다.</li>
       <li>억제비는 0.5초 창의 최대–최소가 10 µV 미만인 비율로 계산한 근사값입니다.</li>
+      <li>표시와 종합 소견은 이 기기의 브라우저 안에만 저장됩니다. 브라우저 자료를 지우면 함께 사라지므로, 판독문은 복사하거나 파일로 저장해 두세요.</li>
       <li>전두부 4채널만 보므로 국소 발작은 보이지 않을 수 있습니다. 이 앱은 인증된 의료기기가 아니며 판독 보조용입니다.</li>
     </ul>
   </details>

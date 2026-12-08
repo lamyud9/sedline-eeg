@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.1.0';
+  const VERSION = 'v1.2.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -201,6 +201,7 @@
     $('main').hidden = false;
     summarize(notes);
     drawAll();
+    refreshReading();
     loadRaw();
     if (S.origin === 'file' || S.origin === 'folder') saveLibrary(files, tl, key, my);
     else if (S.origin === 'lib') libInfo('앱에 저장해 둔 기록입니다. 새 기록은 ‘폴더’나 ‘파일’로 여세요.');
@@ -301,21 +302,33 @@
   function libInfo(t) { $('libinfo').textContent = t; $('libinfo').hidden = !t; }
   const hasStore = () => typeof Store !== 'undefined';
 
+  let saveGen = 0;                         // 저장을 새로 시작하거나 지울 때마다 올려, 진행 중이던 저장을 멈춘다
+  async function pruneFiles(keep) {
+    const ks = await Store.fileKeys();
+    for (const k of ks) if (!keep.has(k)) await Store.delFile(k);
+  }
   async function saveLibrary(files, tl, key, my) {
     if (!hasStore()) return;
+    const gen = ++saveGen;
+    const live = () => my === S.loadToken && gen === saveGen;
     try {
       libInfo('앱에 저장하는 중…');
-      await Store.del('lib');
-      await Store.clearFiles();
+      const old = await Store.get('lib');
+      const oldKeys = new Set((old && (old.keys || old.names)) || []);
+      await pruneFiles(oldKeys);                                           // 중단된 저장이 남긴 조각 정리
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { /* 무시 */ });
+      // 새 기록을 따로 다 쓴 뒤에 바꿔치기한다. 중간에 실패해도 앞서 저장한 기록은 남는다
+      const keys = files.map((f, i) => gen + '-' + Date.now() + '|' + i + '|' + f.name);
       for (let i = 0; i < files.length; i++) {
         const buf = await files[i].src.slice(0, files[i].src.size);
-        if (my !== S.loadToken) return;
-        await Store.putFile(files[i].name, new Blob([buf]));
-        if (my !== S.loadToken) return;
+        if (!live()) return;
+        await Store.putFile(keys[i], new Blob([buf]));
+        if (!live()) return;
         libInfo('앱에 저장하는 중… ' + (i + 1) + '/' + files.length);
       }
-      await Store.set('lib', { key: key, names: files.map(f => f.name), tl: tl, savedAt: Date.now() });
+      await Store.set('lib', { key: key, names: files.map(f => f.name), keys: keys, tl: tl, savedAt: Date.now() });
+      if (!live()) { if (gen !== saveGen) return; }
+      await pruneFiles(new Set(keys));
       libInfo('이 기록을 앱에 저장했습니다. 다음에는 USB 없이 앱만 열어도 바로 보입니다.');
     } catch (e) {
       libInfo('앱 안에 저장하지 못했습니다(' + ((e && e.message) || e) + '). 보는 데는 지장이 없습니다.');
@@ -324,15 +337,17 @@
 
   async function restoreLibrary() {
     if (!hasStore()) return false;
+    const my = S.loadToken;                  // 복원을 기다리는 사이 사용자가 다른 것을 열면 그쪽이 우선
     try {
       const lib = await Store.get('lib');
       if (!lib || !lib.names || !lib.names.length) return false;
+      const keys = lib.keys || lib.names;
       const srcs = [];
-      for (const n of lib.names) {
-        const b = await Store.getFile(n);
-        if (b) srcs.push({ name: n, size: b.size, slice: (a, z) => b.slice(a, z).arrayBuffer() });
+      for (let i = 0; i < lib.names.length; i++) {
+        const b = await Store.getFile(keys[i]);
+        if (b) srcs.push({ name: lib.names[i], size: b.size, slice: (a, z) => b.slice(a, z).arrayBuffer() });
       }
-      if (!srcs.length) return false;
+      if (!srcs.length || my !== S.loadToken) return false;
       await openSources(srcs, { origin: 'lib', cache: lib });
       return true;
     } catch (e) { return false; }
@@ -340,6 +355,7 @@
 
   async function clearLibrary() {
     if (!hasStore()) return;
+    ++saveGen;
     try { await Store.del('lib'); await Store.clearFiles(); libInfo('앱에 저장해 둔 기록을 지웠습니다.'); }
     catch (e) { libInfo('지우지 못했습니다: ' + ((e && e.message) || e)); }
   }
@@ -352,7 +368,7 @@
   }
 
   async function openDir(handle) {
-    ++S.loadToken;
+    const my = ++S.loadToken;
     $('warn').hidden = true;
     setStatus('폴더 ‘' + esc(handle.name) + '’ 안의 파일을 찾는 중…');
     try {
@@ -361,8 +377,10 @@
       if (!hs.length) { setStatus('이 폴더에는 EDF 파일이 없습니다. USB의 <b>edf</b> 폴더를 골라 주세요.'); return; }
       const srcs = [];
       for (const h of hs) srcs.push(fileSource(await h.getFile()));
+      if (my !== S.loadToken) return;
       await openSources(srcs, { origin: 'folder' });
     } catch (e) {
+      if (my !== S.loadToken) return;
       setProgress(null);
       setStatus('폴더를 읽지 못했습니다(' + esc((e && e.message) || e) + '). USB가 꽂혀 있는지 확인하고, 안 되면 ‘폴더’로 다시 골라 주세요.');
     }
@@ -405,7 +423,7 @@
 
   function summarize(notes) {
     const fl = S.files, tl = S.tl;
-    const rec = fl.reduce((s, f) => s + f.h.durationSec, 0);
+    const rec = recSeconds(fl);
     const fsSet = Array.from(new Set(fl.map(f => f.h.fs.toFixed(1))));
     setStatus('<b>' + fmtDate(fl[0].startMs) + ' ' + fmtTime(fl[0].startMs) + ' ~ ' +
       (fmtDate(tl.tEnd) !== fmtDate(fl[0].startMs) ? fmtDate(tl.tEnd) + ' ' : '') + fmtTime(tl.tEnd) + '</b> · 파일 ' + fl.length +
@@ -417,7 +435,7 @@
     let cs = 0, cn = 0;
     for (let c = 0; c < S.nCh; c++) {
       const a = tl.met[c].clip;
-      for (let i = 0; i < a.length; i++) if (!isNaN(a[i])) { cs += a[i]; cn++; }
+      for (let i = 0; i < a.length; i++) if (!isNaN(a[i])) { cs += a[i] * tl.cov[i]; cn += tl.cov[i]; }
     }
     const clipPct = cn ? 100 * cs / cn : 0;
     if (clipPct >= 0.5) msgs.push('전체 표본의 ' + clipPct.toFixed(1) + '%가 기록 범위 끝에서 잘렸습니다. 네 채널이 화면 하나의 세로축을 나눠 쓰기 때문에 채널마다 잘리는 한계가 다릅니다(아래 ‘파일 정보’). 장비의 화면 진폭 설정(µV/mm)을 키우면 줄어듭니다.');
@@ -592,7 +610,7 @@
     ctx.textAlign = 'left';
   }
 
-  function drawCursor() {
+  function drawCursorBase() {
     const f = fit($('dsaov')), ctx = f.ctx;
     ctx.clearRect(0, 0, f.w, f.h);
     if (!S.tl) return;
@@ -605,6 +623,7 @@
     ctx.fillRect(Math.round(x0) - 1, 0, 2, f.h - AXIS_H);
     ctx.beginPath(); ctx.moveTo(x0 - 6, 0); ctx.lineTo(x0 + 6, 0); ctx.lineTo(x0, 8); ctx.closePath(); ctx.fill();
   }
+  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawMarksDSA(f.ctx, f.w, f.h); } }
 
   /* ---------- 추세 ---------- */
   function metricSeries() {
@@ -692,8 +711,8 @@
   }
 
   /* 지금 들고 있는 원본 구간이 현재 쪽을 덮는가 */
-  function rawCovers() {
-    const r = S.raw, f = fileAt(S.rawT);
+  function rawCovers(cand) {
+    const r = cand || S.raw, f = fileAt(S.rawT);
     if (!r || !f) return !r && !f;
     if (r.f !== f) return false;
     const a = (S.rawT - f.startMs) / 1000 * r.fs, b = a + pageMs() / 1000 * r.fs;
@@ -718,14 +737,17 @@
     if (S.files.indexOf(f) < 0) return;                                    // 그 사이 다른 기록을 열었음
     const dig = EDF.decodeRecords(buf, h, r1 - r0);
     const ch = dig.slice(0, S.nCh).map((d, i) => EDF.toPhysical(d, h.eeg[i]));
-    S.raw = { f: f, fs: fs, first: r0 * spr, len: ch[0].x.length, ch: ch };
+    const got = { f: f, fs: fs, first: r0 * spr, len: ch[0].x.length, ch: ch };
+    if (!rawCovers(got) && S.raw && rawCovers()) { drawRaw(); return; }   // 늦게 온 다른 위치의 응답으로 지금 화면을 덮지 않는다
+    S.raw = got;
     drawRaw();
   }
   async function loadRaw() {
     if (S.rawBusy) { S.rawAgain = true; return; }
     S.rawBusy = true;
     try {
-      do { S.rawAgain = false; await loadRawOnce(); } while (S.rawAgain);
+      let tries = 0;
+      do { S.rawAgain = false; await loadRawOnce(); } while (S.rawAgain || (!rawCovers() && ++tries < 3));
     } finally { S.rawBusy = false; }
   }
 
@@ -771,6 +793,7 @@
       if (sec % 5 === 0 && X > 12 && X < w - 12) { ctx.fillStyle = '#93a1b1'; ctx.fillText(':' + p2(sec), X, h - 1); }
     }
     ctx.textAlign = 'left';
+    drawMarksRaw(ctx, w, h);
     if (!S.raw) {
       ctx.fillStyle = '#93a1b1'; ctx.font = '14px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
       ctx.fillText(typeof msg === 'string' ? msg : (fileAt(S.rawT) ? '읽는 중…' : '이 시각에는 기록이 없습니다'), w / 2, h / 2);
@@ -852,6 +875,270 @@
     gotoRaw(t);
   }
 
+  /* ---------- 판독: 표시(소견) 남기기와 판독문 ---------- */
+  const MARK_TYPES = [
+    ['sz', '발작 의심', '#ff5252'], ['pd', '주기 방전', '#ffb74d'], ['rda', '리듬성 델타', '#ba68c8'],
+    ['sw', '극서파·예파', '#f06292'], ['bs', '버스트 억제', '#4fc3f7'], ['sup', '억제·저진폭', '#90a4ae'],
+    ['slow', '서파', '#81c784'], ['art', '잡음', '#a1887f'], ['etc', '기타', '#e6edf3']
+  ];
+  const MARK_KEY = 'sedline-eeg-marks', REPORT_KEY = 'sedline-eeg-reports';
+  let marks = [], reports = [], editing = null, repTimer = 0;
+  const mtype = k => MARK_TYPES.find(t => t[0] === k) || MARK_TYPES[MARK_TYPES.length - 1];
+  function readList(key) {
+    try { const a = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(a) ? a : []; }
+    catch (e) { return []; }
+  }
+  function writeList(key, a) {
+    try { localStorage.setItem(key, JSON.stringify(a)); return true; }
+    catch (e) { repMsg('이 기기에 저장하지 못했습니다. 판독문을 복사해 따로 보관하세요.'); return false; }
+  }
+  function repMsg(t) { $('repmsg').textContent = t; $('repmsg').hidden = !t; }
+  /* 표시는 절대 시각으로 저장하고, 지금 연 기록의 시간 범위에 걸치는 것만 보여 준다 */
+  function sesMarks() {
+    if (!S.tl) return [];
+    const names = new Set(S.files.map(f => f.name));
+    return marks.filter(m => m.t1 > S.tl.t0 && m.t0 < S.tl.tEnd && (!m.file || names.has(m.file))).sort((a, b) => a.t0 - b.t0);
+  }
+  function sesReport() {
+    if (!S.tl) return null;
+    let best = null, bestOv = 0;
+    const names = new Set(S.files.map(f => f.name));
+    for (const r of reports) {
+      if (r.files && !r.files.some(n => names.has(n))) continue;         // 시각이 겹쳐도 파일이 하나도 같지 않으면 다른 기록
+      const ov = Math.min(r.t1, S.tl.tEnd) - Math.max(r.t0, S.tl.t0);
+      if (ov > bestOv) { best = r; bestOv = ov; }
+    }
+    return best;
+  }
+  const md = ms => { const d = new Date(ms); return (d.getMonth() + 1) + '/' + d.getDate(); };
+  function fmtSpan(a, b) { return md(a) + ' ' + fmtTime(a, true) + ' ~ ' + (md(a) !== md(b) ? md(b) + ' ' : '') + fmtTime(b, true); }
+  function fmtLen(ms) {
+    const s = Math.round(ms / 1000);
+    if (s < 60) return s + '초';
+    if (s < 3600) return Math.floor(s / 60) + '분' + (s % 60 ? ' ' + (s % 60) + '초' : '');
+    return Math.floor(s / 3600) + '시간 ' + Math.floor(s % 3600 / 60) + '분';
+  }
+
+  function openEditor(m) {
+    if (!S.tl) return;
+    editing = m ? Object.assign({}, m) : { id: 0, t0: S.rawT, t1: S.rawT + pageMs(), type: 'sz', side: '양측', note: '' };
+    $('mtype').value = editing.type; $('mside').value = editing.side; $('mnote').value = editing.note;
+    $('marked').hidden = false;
+    showEdRange();
+  }
+  function showEdRange() {
+    $('medrange').textContent = (editing.id ? '수정: ' : '새 표시: ') + fmtSpan(editing.t0, editing.t1) + ' (' + fmtLen(editing.t1 - editing.t0) + ')';
+    drawCursor(); drawRaw();
+  }
+  function closeEditor() { editing = null; $('marked').hidden = true; drawCursor(); drawRaw(); }
+  function saveEditor() {
+    if (!editing) return;
+    editing.type = $('mtype').value; editing.side = $('mside').value; editing.note = $('mnote').value.trim();
+    const mf = fileAt(editing.t0) || fileAt(editing.t1 - 1) || S.files.find(f => f.endMs > editing.t0 && f.startMs < editing.t1);
+    if (!mf) { $('medrange').textContent = '이 구간에는 기록이 없어 표시할 수 없습니다.'; return; }
+    editing.file = mf.name;                                              // 같은 시각의 다른 장비 기록과 섞이지 않게 파일 이름을 함께 둔다
+    if (editing.id) marks = marks.map(m => (m.id === editing.id ? editing : m));
+    else { editing.id = Date.now(); marks.push(editing); }
+    writeList(MARK_KEY, marks);
+    closeEditor();
+    renderMarks();
+  }
+
+  function renderMarks() {
+    const list = sesMarks();
+    $('marklist').innerHTML = list.length ? list.map((m, i) => {
+      const t = mtype(m.type);
+      return '<div class="mark" data-id="' + m.id + '"><i style="background:' + t[2] + '"></i><div class="mtxt"><b>' + (i + 1) + '. ' + esc(t[1]) +
+        '</b> · ' + esc(m.side) + ' · ' + fmtSpan(m.t0, m.t1) + ' (' + fmtLen(m.t1 - m.t0) + ')' + (m.note ? '<br>' + esc(m.note) : '') +
+        '</div><button class="btn mini" data-act="edit" type="button">수정</button><button class="btn mini" data-act="del" type="button">삭제</button></div>';
+    }).join('') : '<div class="mempty">아직 표시가 없습니다. 원본 뇌파에서 소견이 보이는 곳으로 가서 ‘✎ 표시’를 누르세요.</div>';
+  }
+  function onMarkClick(e) {
+    const row = e.target.closest('.mark');
+    if (!row) return;
+    const m = marks.find(x => String(x.id) === row.dataset.id);
+    if (!m) return;
+    const act = e.target.dataset.act;
+    if (act === 'del') {
+      if (!confirm('이 표시를 지울까요?')) return;
+      marks = marks.filter(x => x.id !== m.id);
+      writeList(MARK_KEY, marks);
+      if (editing && editing.id === m.id) closeEditor();
+      renderMarks(); drawCursor(); drawRaw();
+      return;
+    }
+    gotoRaw(m.t0);
+    if (act === 'edit') openEditor(m);
+    $('rawwrap').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  /* DSA 위쪽 띠와 원본 뇌파 위 음영 */
+  function drawMarksDSA(ctx, w, h) {
+    const list = sesMarks().slice();
+    if (editing) list.push(Object.assign({}, editing, { live: true }));
+    for (const m of list) {
+      const x0 = (m.t0 - S.viewStart) / S.viewSpan * w, x1 = (m.t1 - S.viewStart) / S.viewSpan * w;
+      if (x1 < 0 || x0 > w) continue;
+      const c = m.live ? '#ffffff' : mtype(m.type)[2];
+      ctx.fillStyle = c;
+      ctx.fillRect(x0, h - AXIS_H - 7, Math.max(3, x1 - x0), 7);
+      ctx.globalAlpha = 0.6; ctx.fillRect(Math.round(x0), 0, 1, h - AXIS_H); ctx.globalAlpha = 1;
+    }
+  }
+  function drawMarksRaw(ctx, w, h) {
+    const list = sesMarks().slice();
+    if (editing) list.push(Object.assign({}, editing, { live: true }));
+    ctx.font = '600 11px system-ui, sans-serif'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
+    for (const m of list) {
+      const x0 = (m.t0 - S.rawT) / pageMs() * w, x1 = (m.t1 - S.rawT) / pageMs() * w;
+      if (x1 < 0 || x0 > w) continue;
+      const t = mtype(m.type), c = m.live ? '#ffffff' : t[2];
+      const a = Math.max(0, x0), b = Math.min(w, x1);
+      ctx.globalAlpha = m.live ? 0.10 : 0.13; ctx.fillStyle = c; ctx.fillRect(a, 0, b - a, h); ctx.globalAlpha = 1;
+      ctx.fillStyle = c; ctx.fillRect(a, h - 16, b - a, 2);
+      if (x0 >= 0) ctx.fillRect(Math.round(x0), 0, 1, h);
+      if (x1 <= w) ctx.fillRect(Math.round(x1) - 1, 0, 1, h);
+      ctx.fillText(m.live ? '표시 중' : t[1], a + 4, h - 17);
+    }
+  }
+
+  /* 기록 전체의 요약 숫자(참고용). 분석된 10초 칸만 쓴다 */
+  /* 겹치는 파일은 한 번만 센 기록 길이(초) */
+  function recSeconds(fl) {
+    let tot = 0, end = -Infinity;
+    for (const f of fl.slice().sort((a, b) => a.startMs - b.startMs)) {
+      const a = Math.max(f.startMs, end);
+      if (f.endMs > a) { tot += f.endMs - a; end = f.endMs; }
+    }
+    return tot / 1000;
+  }
+  function sessionStats() {
+    const tl = S.tl, L = [], R = [];
+    S.sides.forEach((s, i) => (s === 'L' ? L : R).push(i));
+    const sefL = [], sefR = [], asym = [];
+    let sr = 0, srN = 0, cl = 0, clN = 0;
+    const av = (chs, k, b) => {
+      let s = 0, n = 0;
+      for (const c of chs) { const v = tl.met[c][k][b]; if (isFinite(v)) { s += v; n++; } }
+      return n ? s / n : NaN;
+    };
+    for (let b = 0; b < tl.nBins; b++) {
+      if (!(tl.cov[b] > 0)) continue;
+      const a = av(L, 'sef', b), r = av(R, 'sef', b);
+      if (isFinite(a)) sefL.push(a);
+      if (isFinite(r)) sefR.push(r);
+      const pl = av(L, 'total', b), pr = av(R, 'total', b);
+      if (pl >= 0 && pr >= 0 && pl + pr > 0) asym.push((pr - pl) / (pr + pl) * 100);
+      const wgt = tl.cov[b];                                               // 부분 구간은 채워진 만큼만 반영
+      for (let c = 0; c < S.nCh; c++) {
+        const v = tl.met[c].sr[b], q = tl.met[c].clip[b];
+        if (isFinite(v)) { sr += v * wgt; srN += wgt; }
+        if (isFinite(q)) { cl += q * wgt; clN += wgt; }
+      }
+    }
+    const med = a => { if (!a.length) return NaN; const s = Float64Array.from(a).sort(); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+    return { sefL: med(sefL), sefR: med(sefR), asym: med(asym), sr: srN ? 100 * sr / srN : NaN, clip: clN ? 100 * cl / clN : NaN };
+  }
+
+  function buildReport() {
+    const fl = S.files, tl = S.tl, st = sessionStats(), list = sesMarks();
+    const rec = recSeconds(fl);
+    const n1 = (v, u) => (isFinite(v) ? v.toFixed(1) + u : '계산 불가');
+    const out = [];
+    out.push('SedLine 전두부 뇌파 판독');
+    out.push('기록: ' + fmtDate(fl[0].startMs) + ' ' + fmtTime(fl[0].startMs) + ' ~ ' + fmtDate(tl.tEnd) + ' ' + fmtTime(tl.tEnd) +
+      ' (기록 ' + fmtDur(rec) + ', 파일 ' + fl.length + '개)');
+    out.push('채널: ' + S.labels.join(', '));
+    out.push('');
+    out.push('[자동 계산 · 참고용]');
+    out.push('- SEF95 중앙값: 왼쪽 ' + n1(st.sefL, ' Hz') + ', 오른쪽 ' + n1(st.sefR, ' Hz'));
+    out.push('- 억제비(근사) 평균: ' + n1(st.sr, '%'));
+    out.push('- 좌우 파워 비대칭 중앙값: ' + (isFinite(st.asym) ? (st.asym > 0 ? '+' : '') + st.asym.toFixed(0) + '% (양수 = 오른쪽이 큼)' : '계산 불가'));
+    out.push('- 잘린 표본: ' + (isFinite(st.clip) ? st.clip.toFixed(2) + '%' : '계산 불가'));
+    out.push('');
+    out.push('[표시한 소견] ' + list.length + '건');
+    list.forEach((m, i) => {
+      out.push((i + 1) + '. ' + fmtSpan(m.t0, m.t1) + ' (' + fmtLen(m.t1 - m.t0) + ') ' + mtype(m.type)[1] + ' · ' + m.side + (m.note ? ' — ' + m.note : ''));
+    });
+    if (!list.length) out.push('없음');
+    out.push('');
+    out.push('[종합 소견]');
+    out.push($('reptext').value.trim() || '(작성하지 않음)');
+    out.push('');
+    out.push('※ 전두부 4채널(Fp1, Fp2, F7, F8) 화면 표시 신호를 본 것으로, 정식 뇌파 판독을 대신하지 않습니다. 시각은 장비 시계 기준입니다.');
+    out.push('작성: ' + fmtDate(Date.now()) + ' ' + fmtTime(Date.now()) + ' · SedLine EEG 뷰어 ' + VERSION);
+    return out.join('\n');
+  }
+
+  async function copyReport() {
+    if (!S.tl) return;
+    const text = buildReport();
+    try { await navigator.clipboard.writeText(text); repMsg('판독문을 복사했습니다. 붙여 넣어 쓰세요.'); }
+    catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      ta.remove();
+      repMsg(ok ? '판독문을 복사했습니다. 붙여 넣어 쓰세요.' : '복사하지 못했습니다. ‘파일로 저장’을 써 주세요.');
+    }
+  }
+  function saveReportFile() {
+    if (!S.tl) return;
+    const d = new Date(S.files[0].startMs);
+    const name = '판독_' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '_' + p2(d.getHours()) + p2(d.getMinutes()) + '.txt';
+    const url = URL.createObjectURL(new Blob(['﻿' + buildReport()], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    repMsg('‘' + name + '’ 파일로 저장했습니다(내려받기 폴더).');
+  }
+  function storeReportText() {
+    if (!S.tl) return;
+    const text = $('reptext').value;
+    let r = sesReport();
+    if (!r) { if (!text.trim()) return; r = { t0: S.tl.t0, t1: S.tl.tEnd, text: '', files: [] }; reports.push(r); }
+    r.t0 = Math.min(r.t0, S.tl.t0); r.t1 = Math.max(r.t1, S.tl.tEnd);
+    r.text = text; r.updated = Date.now();
+    r.files = Array.from(new Set((r.files || []).concat(S.files.map(f => f.name)))).slice(-400);
+    writeList(REPORT_KEY, reports);
+  }
+  function refreshReading() {
+    editing = null; $('marked').hidden = true;
+    repMsg('');
+    const r = sesReport();
+    $('reptext').value = r ? r.text : '';
+    renderMarks();
+  }
+  function bindReading() {
+    marks = readList(MARK_KEY).filter(m => m && isFinite(m.t0) && isFinite(m.t1));
+    reports = readList(REPORT_KEY).filter(r => r && isFinite(r.t0) && isFinite(r.t1));
+    $('mtype').innerHTML = MARK_TYPES.map(t => '<option value="' + t[0] + '">' + t[1] + '</option>').join('');
+    $('markadd').addEventListener('click', () => openEditor(null));
+    $('mstart').addEventListener('click', () => {
+      if (!editing) return;
+      editing.t0 = S.rawT;
+      if (editing.t1 <= editing.t0) editing.t1 = editing.t0 + pageMs();
+      showEdRange();
+    });
+    $('mend').addEventListener('click', () => {
+      if (!editing) return;
+      const e = S.rawT + pageMs();
+      if (e <= editing.t0) { repMsg(''); $('medrange').textContent = '끝이 시작보다 앞입니다. 시작보다 뒤 화면으로 가서 누르세요.'; return; }
+      editing.t1 = e;
+      showEdRange();
+    });
+    $('msave').addEventListener('click', saveEditor);
+    $('mcancel').addEventListener('click', closeEditor);
+    $('marklist').addEventListener('click', onMarkClick);
+    $('reptext').addEventListener('input', () => { clearTimeout(repTimer); repTimer = setTimeout(storeReportText, 600); });
+    $('reptext').addEventListener('change', storeReportText);
+    $('repcopy').addEventListener('click', () => { storeReportText(); copyReport(); });
+    $('repsave').addEventListener('click', () => { storeReportText(); saveReportFile(); });
+  }
+
   /* ---------- 그리기 묶음과 이벤트 ---------- */
   let raf = 0;
   function drawAll() { drawDSA(); drawTrend(); drawRaw(); }
@@ -906,7 +1193,11 @@
     const end = e => {
       pts.delete(e.pointerId);
       if (!g) return;
-      if (g.mode === 'pinch') { if (pts.size === 0) g = null; return; }
+      if (g.mode === 'pinch') {                                // 한 손가락이 남으면 그 손가락으로 이어서 끈다
+        if (pts.size === 1) g = { mode: 'one', x: Array.from(pts.values())[0].x, start: S.viewStart, moved: true, pan: S.viewSpan < totalSpan() - 1000 };
+        else if (pts.size === 0) g = null;
+        return;
+      }
       const d = g; g = null;
       if (d.moved || e.type === 'pointercancel') return;
       gotoRaw(tAt(e.clientX) - pageMs() / 2);
@@ -1059,6 +1350,7 @@
     bindTimeline($('dsaov'));
     bindTimeline($('trend'));
     bindRaw();
+    bindReading();
     let rt = 0;
     window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (S.tl) drawAll(); }, 120); });
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
