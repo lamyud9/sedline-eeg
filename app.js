@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.5.1';
+  const VERSION = 'v1.6.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -15,7 +15,7 @@
 
   const S = {
     files: [], tl: null, nCh: 0, labels: [], sides: [], sideGuess: false,
-    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, rawBusy: false, rawAgain: false, trc: null,
+    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, newFrom: NaN, newAt: NaN, rawBusy: false, rawAgain: false, trc: null,
     viewStart: 0, viewSpan: 0, rawT: 0, raw: null, rawToken: 0, loadToken: 0,
     dbLo: -10, dbHi: 30
   };
@@ -201,7 +201,9 @@
     S.sideGuess = S.sides.some(s => !s);
     if (S.sideGuess) S.sides = S.labels.map((l, i) => (i % 2 === 0 ? 'L' : 'R'));   // L1,R1,L2,R2 순서로 가정
     S.raw = null;
-    S.rawT = isFinite(at) ? Math.max(files[0].startMs, Math.min(at, tl.tEnd - 1000)) : files[0].startMs;
+    updateSeen(files, tl);
+    // 지난번에 연 뒤 새로 들어온 자료가 있으면 그 시작점부터 보여 준다
+    S.rawT = isFinite(at) ? Math.max(files[0].startMs, Math.min(at, tl.tEnd - 1000)) : isFinite(S.newFrom) ? newStart() : files[0].startMs;
     S.curKey = key; S.edge = null;
     autoDb();
     applySpan();
@@ -210,6 +212,7 @@
     summarize(notes);
     drawAll();
     refreshReading();
+    showNewInfo();
     setupJump();
     runAuto();
     loadRaw();
@@ -643,7 +646,7 @@
     ctx.fillRect(Math.round(x0) - 1, 0, 2, f.h - AXIS_H);
     ctx.beginPath(); ctx.moveTo(x0 - 6, 0); ctx.lineTo(x0 + 6, 0); ctx.lineTo(x0, 8); ctx.closePath(); ctx.fill();
   }
-  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); drawRowLabels(f.ctx, f.h); drawEdge(f.ctx, f.w, f.h); } }
+  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); drawNewLine(f.ctx, f.w, f.h); drawRowLabels(f.ctx, f.h); drawEdge(f.ctx, f.w, f.h); } }
   /* 채널 이름은 SEF 선·커서·후보 띠보다 위에, 불투명한 바탕으로 그린다 */
   function drawRowLabels(ctx, h) {
     const rows = rowsDef(), rowH = (h - AXIS_H) / rows.length;
@@ -1347,14 +1350,15 @@
     renderAuto();
     drawCursor();
   }
-  function shownCands() { return $('autoshow').checked ? cands.filter(c => !autoOff.has(c.kind)) : []; }
+  const candOn = c => !autoOff.has(c.kind) && (!$('autonew').checked || !isFinite(S.newFrom) || c.t1 > S.newFrom);
+  function shownCands() { return $('autoshow').checked ? cands.filter(candOn) : []; }
   function renderAuto() {
     const cnt = {};
     for (const c of cands) cnt[c.kind] = (cnt[c.kind] || 0) + 1;
     $('autochips').innerHTML = Object.keys(AUTO_KINDS).map(k =>
       '<button type="button" class="chip' + (autoOff.has(k) ? ' off' : '') + '" data-kind="' + k + '"><i style="background:' + AUTO_KINDS[k].color + '"></i>' +
       AUTO_KINDS[k].name + ' ' + (cnt[k] || 0) + '</button>').join('');
-    const list = cands.filter(c => !autoOff.has(c.kind));
+    const list = cands.filter(candOn);
     if ($('autosort').value === 'score') list.sort((x, y) => (x.kind === y.kind ? y.score - x.score : Object.keys(AUTO_KINDS).indexOf(x.kind) - Object.keys(AUTO_KINDS).indexOf(y.kind)));
     const MAXROWS = 200;
     $('autolist').innerHTML = (list.length ? list.slice(0, MAXROWS).map(c => {
@@ -1389,6 +1393,7 @@
     $('autolv').addEventListener('change', () => { savePrefs(); runAuto(); });
     $('autoshow').addEventListener('change', () => { savePrefs(); drawCursor(); });
     $('autosort').addEventListener('change', () => { savePrefs(); renderAuto(); });
+    $('autonew').addEventListener('change', () => { renderAuto(); drawCursor(); });
     $('autochips').addEventListener('click', e => {
       const b = e.target.closest('.chip');
       if (!b) return;
@@ -1530,6 +1535,49 @@
     cv.addEventListener('pointercancel', end);
   }
 
+  /* ---------- 지난번에 연 뒤 새로 들어온 자료 ----------
+     기록마다 "그때 자료가 어디까지 있었는지"를 기억해 두고, 다음에 더 긴 자료를 열면 그 경계부터 보여 준다 */
+  const SEEN_KEY = 'sedline-eeg-seen';
+  function updateSeen(files, tl) {
+    S.newFrom = NaN; S.newAt = NaN;
+    if (S.origin !== 'file' && S.origin !== 'folder' && S.origin !== 'lib') return;
+    let seen = readList(SEEN_KEY).filter(q => q && Array.isArray(q.names) && isFinite(q.lastEnd));
+    const names = files.map(f => f.name), set = new Set(names), now = Date.now();
+    let r = seen.find(q => q.names.some(n => set.has(n)));        // 같은 이름의 파일이 하나라도 있으면 같은 기록
+    if (!r) { r = { names: [], lastEnd: tl.tEnd, lastAt: now, prevEnd: null, prevAt: null }; seen.push(r); }
+    else if (tl.tEnd > r.lastEnd + 60000) { r.prevEnd = r.lastEnd; r.prevAt = r.lastAt; r.lastEnd = tl.tEnd; r.lastAt = now; }
+    r.names = Array.from(new Set(r.names.concat(names))).slice(-400);
+    if (seen.length > 60) seen = seen.slice(-60);
+    writeList(SEEN_KEY, seen);
+    if (isFinite(r.prevEnd) && r.prevEnd !== null && r.prevEnd > files[0].startMs + 30000 && r.prevEnd < tl.tEnd - 30000) { S.newFrom = r.prevEnd; S.newAt = r.prevAt; }
+  }
+  /* 새 자료의 시작점. 경계가 기록이 빈 곳이면 그 뒤 첫 기록의 시작 */
+  function newStart() {
+    if (fileAt(S.newFrom)) return S.newFrom;
+    const nx = S.files.find(f => f.startMs >= S.newFrom);
+    return nx ? nx.startMs : S.newFrom;
+  }
+  function showNewInfo() {
+    const on = !!S.tl && isFinite(S.newFrom);
+    $('jumpnew').hidden = !on;
+    $('autonewwrap').hidden = !on;
+    if (!on) $('autonew').checked = false;
+    $('newinfo').hidden = !on;
+    if (on) $('newinfo').textContent = '지난번(' + md(S.newAt) + ' ' + fmtTime(S.newAt) + '에 열었을 때) 이후 새로 들어온 자료: ' +
+      fmtSpan(S.newFrom, S.tl.tEnd) + ' (' + fmtLen(S.tl.tEnd - S.newFrom) + '). 그 시작점부터 보여 줍니다. DSA의 초록 선이 경계입니다.';
+  }
+  function drawNewLine(ctx, w, h) {
+    if (!isFinite(S.newFrom)) return;
+    const x = (S.newFrom - S.viewStart) / S.viewSpan * w;
+    if (x < 0 || x > w) return;
+    ctx.fillStyle = '#69f0ae';
+    for (let y = 0; y < h - AXIS_H; y += 8) ctx.fillRect(Math.round(x) - 1, y, 2, 5);
+    ctx.font = '700 11px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+    const right = x < w - 70, tw = ctx.measureText('새 자료 ▶').width + 10, bx = right ? x + 3 : x - 3 - tw, by = h - AXIS_H - 30;
+    ctx.fillStyle = '#0a0d12'; ctx.fillRect(bx, by, tw, 18);
+    ctx.fillStyle = '#69f0ae'; ctx.textAlign = 'left'; ctx.fillText(right ? '새 자료 ▶' : '◀ 지난번', bx + 5, by + 9.5);
+  }
+
   /* 날짜·시각 바로가기: 기록이 있는 날짜를 목록으로 고르고(다른 기록이면 그 기록을 연다), 시각을 넣는다 */
   const DOW = ['일', '월', '화', '수', '목', '금', '토'];
   const dayStart = ms => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
@@ -1588,6 +1636,7 @@
     };
     $('jumph').addEventListener('change', byTime);
     $('jumpgo').addEventListener('click', byTime);
+    $('jumpnew').addEventListener('click', () => { if (isFinite(S.newFrom)) jumpTo(newStart()); });
     $('jumpfirst').addEventListener('click', () => jumpTo(S.files.length ? S.files[0].startMs : NaN));
     $('jumplast').addEventListener('click', () => { if (S.tl) jumpTo(Math.max(S.files[0].startMs, S.tl.tEnd - pageMs())); });
     $('jumpback').addEventListener('click', () => { if (S.tl) jumpTo(Math.max(S.files[0].startMs, S.rawT - 3600000)); });

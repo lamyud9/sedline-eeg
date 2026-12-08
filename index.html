@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="style.css?v=151">
+<link rel="stylesheet" href="style.css?v=160">
 </head>
 <body>
 <header>
@@ -27,6 +27,7 @@
 <div id="status" class="status"><b>폴더</b>: USB의 <b>edf</b> 폴더(또는 그 안의 Root_… 폴더)를 통째로 엽니다. 한 번 고르면 위치를 기억합니다.<br><b>파일</b>: 파일을 여러 개 골라 엽니다.<br>연 기록은 이 기기 안에 저장되어 다음에는 바로 보입니다. 어디로도 전송되지 않습니다.</div>
 <div class="row" id="sesrow" hidden><span class="lbl">기록</span><select id="session" title="기록 고르기"></select></div>
 <div id="libinfo" class="libinfo" hidden></div>
+<div id="newinfo" class="newinfo" hidden></div>
 <div id="progress" class="progress" hidden><div id="bar"></div></div>
 <div id="warn" class="warn" hidden></div>
 
@@ -104,6 +105,7 @@
       <select id="jumpd" title="날짜(기록이 있는 날)"></select>
       <input id="jumph" type="time" step="60" title="시각">
       <button class="btn mini primary" id="jumpgo" type="button">이동</button>
+      <button class="btn mini newbtn" id="jumpnew" type="button" hidden>새 자료부터</button>
       <button class="btn mini" id="jumpfirst" type="button">처음</button>
       <button class="btn mini" id="jumpback" type="button">−1시간</button>
       <button class="btn mini" id="jumpfwd" type="button">+1시간</button>
@@ -146,6 +148,7 @@
         </select>
         <select id="autosort" title="순서"><option value="time" selected>시간순</option><option value="score">종류별·큰 것부터</option></select>
         <label class="chk"><input type="checkbox" id="autoshow" checked>DSA에 표시</label>
+        <label class="chk" id="autonewwrap" hidden><input type="checkbox" id="autonew">새 자료만</label>
       </div>
       <div class="row" id="autochips"></div>
       <div class="autonote">규칙으로 찾은 “확인할 곳”이며 진단이 아닙니다. 발작을 놓치거나 잡음을 잡을 수 있으니 반드시 원본 뇌파로 확인하세요. 누르면 그 시각으로 가고, ‘표시로’는 판독 표시로 옮깁니다.</div>
@@ -170,6 +173,7 @@
       <li>DSA와 추세는 10초 단위로 계산합니다. 파일의 처음과 끝에 남는 10초 미만 구간은 부분 구간으로 표시됩니다.</li>
       <li>억제비는 0.5초 창의 최대–최소가 10 µV 미만인 비율로 계산한 근사값입니다.</li>
       <li>자동 후보의 기준(10초 단위): <b>파워 급증</b>은 왼쪽·오른쪽 각각 직전 30분 중앙값(기록의 처음 3분과 긴 공백 직후는 기록 전체 중앙값)보다 6 dB(민감 4.5, 엄격 9) 이상 높은 상태가 20초 이상, <b>좌우 비대칭</b>은 (오른쪽−왼쪽)/(합)이 ±50%(40, 65) 이상인 상태가 1분 이상, <b>억제</b>는 어느 한쪽이라도 억제비(1분 중앙값)가 20% 이상인 상태가 2분 이상이며 구간 평균이 90% 이상이면 ‘억제·저진폭’, 아니면 ‘버스트 억제 의심’, <b>잡음·신호 불량</b>은 한 채널이라도 표본의 20% 이상이 잘린 구간 가운데 파워 급증에 들지 않은 곳입니다. 진폭이 큰 발작은 이 장비에서 잘려 저장되므로 파워 급증에는 잘린 구간도 포함하고 “잘림”이라고 적습니다. 비대칭과 억제 계산에서는 잘린 구간을 뺍니다.</li>
+      <li>같은 환자 기록을 다시 내려받아 열면, 지난번에 열었을 때 자료가 끝났던 지점을 기억해 그 뒤의 <b>새 자료</b>부터 보여 줍니다(DSA의 초록 점선). 이 기억도 이 기기의 브라우저 안에만 있습니다.</li>
       <li>표시와 종합 소견은 이 기기의 브라우저 안에만 저장됩니다. 브라우저 자료를 지우면 함께 사라지므로, 판독문은 복사하거나 파일로 저장해 두세요.</li>
       <li>전두부 4채널만 보므로 국소 발작은 보이지 않을 수 있습니다. 이 앱은 인증된 의료기기가 아니며 판독 보조용입니다.</li>
     </ul>
@@ -178,10 +182,10 @@
 
 <footer>비공식 도구 · 기기 안에서만 계산 · <span id="ver"></span> · <button id="update" class="linkbtn" type="button">새 판 확인</button></footer>
 
-<script src="edf.js?v=151"></script>
-<script src="dsp.js?v=151"></script>
-<script src="demo.js?v=151"></script>
-<script src="store.js?v=151"></script>
-<script src="app.js?v=151"></script>
+<script src="edf.js?v=160"></script>
+<script src="dsp.js?v=160"></script>
+<script src="demo.js?v=160"></script>
+<script src="store.js?v=160"></script>
+<script src="app.js?v=160"></script>
 </body>
 </html>
