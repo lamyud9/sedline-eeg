@@ -53,7 +53,7 @@
       <span>~</span>
       <input id="dbhi" type="number" step="1" inputmode="decimal">
       <button class="btn mini" id="dbauto" type="button">자동</button>
-      <span class="hint">누르기·끌기: 그 시각으로 · 두 손가락: 확대</span>
+      <span class="hint">누르기: 그 시각의 뇌파 · 끌기: 앞뒤 시간·기록 · 두 손가락: 확대</span>
     </div>
     <div class="cvwrap" id="dsawrap"><canvas id="dsa"></canvas><canvas id="dsaov" class="ov"></canvas></div>
     <div class="row">
@@ -101,7 +101,8 @@
     </div>
     <div class="row">
       <span class="lbl">바로가기</span>
-      <input id="jumpt" type="datetime-local" step="60" title="날짜와 시각">
+      <select id="jumpd" title="날짜(기록이 있는 날)"></select>
+      <input id="jumph" type="time" step="60" title="시각">
       <button class="btn mini primary" id="jumpgo" type="button">이동</button>
       <button class="btn mini" id="jumpfirst" type="button">처음</button>
       <button class="btn mini" id="jumpback" type="button">−1시간</button>

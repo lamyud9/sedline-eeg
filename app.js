@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.4.0';
+  const VERSION = 'v1.5.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -15,7 +15,7 @@
 
   const S = {
     files: [], tl: null, nCh: 0, labels: [], sides: [], sideGuess: false,
-    sessions: [], sesIdx: 0, poolNotes: [], origin: '', rawBusy: false, rawAgain: false, trc: null,
+    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, rawBusy: false, rawAgain: false, trc: null,
     viewStart: 0, viewSpan: 0, rawT: 0, raw: null, rawToken: 0, loadToken: 0,
     dbLo: -10, dbHi: 30
   };
@@ -145,18 +145,25 @@
     S.sessions = splitSessions(p.files);
     S.poolNotes = p.notes;
     S.origin = opt.origin || 'file';
+    const pool = ++S.poolToken;
     renderSessions();
-    await showSession(S.sessions.length - 1, opt.cache);       // 가장 최근 기록부터 보여 준다
+    // 가장 최근 기록부터 보여 준다(앱에 저장해 둔 것을 다시 열 때는 마지막으로 보던 기록)
+    let idx = S.sessions.length - 1;
+    if (opt.cache && isFinite(opt.cache.sesStart)) {
+      const k = S.sessions.findIndex(q => Math.abs(q.startMs - opt.cache.sesStart) < 1000);
+      if (k >= 0) idx = k;
+    }
+    await showSession(idx, opt.cache);
+    if (pool === S.poolToken && (S.origin === 'file' || S.origin === 'folder')) savePool(p.files, pool);
   }
   function loadSources(srcs) { return openSources(srcs, { origin: 'test' }); }
 
   function keyOf(files) { return ANALYSIS_VER + '|' + files.map(f => f.name + ':' + f.src.size).join('|'); }
 
-  async function showSession(idx, cache) {
+  async function showSession(idx, cache, at) {
     const my = ++S.loadToken;
     const ses = S.sessions[idx];
     if (!ses) return;
-    S.sesIdx = idx;
     $('session').value = String(idx);
     const notes = S.sessions.length > 1 ? [] : S.poolNotes.slice();
     let files = ses.files;
@@ -188,13 +195,14 @@
     }
 
     // 상태 갱신
-    S.files = files; S.tl = tl; S.nCh = nCh;
+    S.files = files; S.tl = tl; S.nCh = nCh; S.sesIdx = idx;      // 분석이 끝난 뒤에야 보는 기록을 바꾼다
     S.labels = files[0].h.eeg.slice(0, nCh).map(s => s.label || '?');
     S.sides = S.labels.map(sideOf);
     S.sideGuess = S.sides.some(s => !s);
     if (S.sideGuess) S.sides = S.labels.map((l, i) => (i % 2 === 0 ? 'L' : 'R'));   // L1,R1,L2,R2 순서로 가정
     S.raw = null;
-    S.rawT = files[0].startMs;
+    S.rawT = isFinite(at) ? Math.max(files[0].startMs, Math.min(at, tl.tEnd - 1000)) : files[0].startMs;
+    S.curKey = key; S.edge = null;
     autoDb();
     applySpan();
     setProgress(null);
@@ -205,9 +213,9 @@
     setupJump();
     runAuto();
     loadRaw();
-    if (S.origin === 'file' || S.origin === 'folder') saveLibrary(files, tl, key, my);
-    else if (S.origin === 'lib') libInfo('앱에 저장해 둔 기록입니다. 새 기록은 ‘폴더’나 ‘파일’로 여세요.');
-    else libInfo('');
+    if (S.origin === 'lib') libInfo('앱에 저장해 둔 기록입니다. 새 기록은 ‘폴더’나 ‘파일’로 여세요.');
+    else if (S.origin !== 'file' && S.origin !== 'folder') libInfo('');
+    if (S.origin === 'lib' || S.origin === 'file' || S.origin === 'folder') rememberView(key, tl, files[0].startMs);
   }
 
   /* 10초 칸 단위 분석. 다른 열기가 시작되면 null */
@@ -309,15 +317,17 @@
     const ks = await Store.fileKeys();
     for (const k of ks) if (!keep.has(k)) await Store.delFile(k);
   }
-  async function saveLibrary(files, tl, key, my) {
+  /* 연 파일 전부(여러 날의 기록 포함)를 앱 안에 둔다. 분석 결과는 지금 보는 기록 것만 함께 둔다 */
+  let poolSaving = false;
+  async function savePool(files, pool) {
     if (!hasStore()) return;
     const gen = ++saveGen;
-    const live = () => my === S.loadToken && gen === saveGen;
+    const live = () => pool === S.poolToken && gen === saveGen;
+    poolSaving = true;
     try {
       libInfo('앱에 저장하는 중…');
       const old = await Store.get('lib');
-      const oldKeys = new Set((old && (old.keys || old.names)) || []);
-      await pruneFiles(oldKeys);                                           // 중단된 저장이 남긴 조각 정리
+      await pruneFiles(new Set((old && (old.keys || old.names)) || []));     // 중단된 저장이 남긴 조각 정리
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { /* 무시 */ });
       // 새 기록을 따로 다 쓴 뒤에 바꿔치기한다. 중간에 실패해도 앞서 저장한 기록은 남는다
       const keys = files.map((f, i) => gen + '-' + Date.now() + '|' + i + '|' + f.name);
@@ -328,13 +338,24 @@
         if (!live()) return;
         libInfo('앱에 저장하는 중… ' + (i + 1) + '/' + files.length);
       }
-      await Store.set('lib', { key: key, names: files.map(f => f.name), keys: keys, tl: tl, savedAt: Date.now() });
-      if (!live()) { if (gen !== saveGen) return; }
+      await Store.set('lib', { names: files.map(f => f.name), keys: keys, key: S.curKey, tl: S.tl,
+        sesStart: S.files.length ? S.files[0].startMs : NaN, savedAt: Date.now() });
+      if (gen !== saveGen) return;
       await pruneFiles(new Set(keys));
-      libInfo('이 기록을 앱에 저장했습니다. 다음에는 USB 없이 앱만 열어도 바로 보입니다.');
+      libInfo('연 기록 ' + files.length + '개 파일을 앱에 저장했습니다. 다음에는 USB 없이 앱만 열어도 바로 보입니다.');
     } catch (e) {
       libInfo('앱 안에 저장하지 못했습니다(' + ((e && e.message) || e) + '). 보는 데는 지장이 없습니다.');
-    }
+    } finally { if (gen === saveGen) poolSaving = false; }
+  }
+  /* 다른 기록으로 바꿔 볼 때: 저장해 둔 묶음에서 "마지막으로 본 기록"과 그 분석 결과만 갱신 */
+  async function rememberView(key, tl, sesStart) {
+    if (!hasStore() || poolSaving) return;
+    try {
+      const lib = await Store.get('lib');
+      if (!lib || !lib.keys || poolSaving || key !== S.curKey) return;
+      lib.key = key; lib.tl = tl; lib.sesStart = sesStart;
+      await Store.set('lib', lib);
+    } catch (e) { /* 기억 못 해도 동작에는 지장 없음 */ }
   }
 
   async function restoreLibrary() {
@@ -357,7 +378,7 @@
 
   async function clearLibrary() {
     if (!hasStore()) return;
-    ++saveGen;
+    ++saveGen; poolSaving = false;
     try { await Store.del('lib'); await Store.clearFiles(); libInfo('앱에 저장해 둔 기록을 지웠습니다.'); }
     catch (e) { libInfo('지우지 못했습니다: ' + ((e && e.message) || e)); }
   }
@@ -576,9 +597,6 @@
         ctx.stroke();
       }
       // 채널 이름과 주파수 눈금
-      ctx.font = '600 12px system-ui, sans-serif'; ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(2, top + 2, ctx.measureText(row.label).width + 8, 16);
-      ctx.fillStyle = '#fff'; ctx.fillText(row.label, 6, top + 4);
       ctx.font = '10px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
       for (let fq = 10; fq < fMax; fq += 10) {
         const Y = top + (1 - fq / fMax) * (rowH - 2);
@@ -625,7 +643,28 @@
     ctx.fillRect(Math.round(x0) - 1, 0, 2, f.h - AXIS_H);
     ctx.beginPath(); ctx.moveTo(x0 - 6, 0); ctx.lineTo(x0 + 6, 0); ctx.lineTo(x0, 8); ctx.closePath(); ctx.fill();
   }
-  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); } }
+  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); drawRowLabels(f.ctx, f.h); drawEdge(f.ctx, f.w, f.h); } }
+  /* 채널 이름은 SEF 선·커서·후보 띠보다 위에, 불투명한 바탕으로 그린다 */
+  function drawRowLabels(ctx, h) {
+    const rows = rowsDef(), rowH = (h - AXIS_H) / rows.length;
+    ctx.font = '700 12px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    rows.forEach((row, ri) => {
+      const text = row.label.replace(/^EEG\s+/i, ''), y = ri * rowH + 12, tw = ctx.measureText(text).width + 12;
+      ctx.fillStyle = '#0a0d12'; ctx.fillRect(3, y, tw, 18);
+      ctx.fillStyle = row.color; ctx.fillRect(3, y, 3, 18);
+      ctx.fillStyle = '#fff'; ctx.fillText(text, 10, y + 9.5);
+    });
+  }
+  function drawEdge(ctx, w, h) {
+    const e = S.edge;
+    if (!e) return;
+    ctx.font = '600 13px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+    const tw = Math.min(w - 16, ctx.measureText(e.text).width + 20), x = e.dir < 0 ? 8 : w - 8 - tw, y = (h - AXIS_H) / 2 - 16;
+    ctx.fillStyle = e.ready ? 'rgba(79,195,247,.95)' : 'rgba(16,21,28,.9)'; ctx.fillRect(x, y, tw, 32);
+    ctx.strokeStyle = '#4fc3f7'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, tw - 1, 31);
+    ctx.fillStyle = e.ready ? '#06202c' : '#e6edf3'; ctx.textAlign = 'left';
+    ctx.fillText(e.text, x + 10, y + 16, tw - 20);
+  }
 
   /* ---------- 추세 ---------- */
   function metricSeries() {
@@ -784,6 +823,7 @@
     const pageS = pageMs() / 1000;
     $('rawinfo').textContent = fmtDate(S.rawT) + ' ' + fmtTime(S.rawT, true) + ' ~ ' + fmtTime(S.rawT + pageMs(), true) +
       (S.raw ? ' · ' + S.raw.f.name + ' (' + (S.files.indexOf(S.raw.f) + 1) + '/' + S.files.length + ')' : '');
+    syncJump();
     // 1초 격자
     const phase = (S.rawT % 1000) / 1000;
     ctx.font = '10px system-ui, sans-serif'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'center';
@@ -1151,6 +1191,7 @@
   };
   // 민감도: 파워 상승(dB), 비대칭(%), 급증 최소 칸 수
   const AUTO_LEVELS = { hi: { db: 4.5, asym: 40, minSurge: 2 }, mid: { db: 6, asym: 50, minSurge: 2 }, lo: { db: 9, asym: 65, minSurge: 3 } };
+  const EDGE_SHOW = 0.06, EDGE_GO = 0.22;   // DSA를 끝 너머로 끈 양(화면 너비 대비): 안내 표시 / 이웃 기록으로 이동
   const AUTO_CLIP = 0.2;            // 한 채널이라도 표본의 20% 이상 잘린 칸은 잡음으로 본다
   const AUTO_BASE_BINS = 180;       // 기준선: 직전 30분의 중앙값
   let cands = [];
@@ -1369,16 +1410,27 @@
   /* DSA·추세: 한 손가락 끌기 = 이동(전체 보기에서는 커서 이동), 두 손가락 = 확대·축소, 누르기 = 그 시각으로 */
   function bindTimeline(el) {
     const pts = new Map();
-    let g = null, scrubRaf = 0, scrubT = 0;
+    let g = null;
     const tAt = cx => { const r = el.getBoundingClientRect(); return S.viewStart + (cx - r.left) / r.width * S.viewSpan; };
     const two = () => { const a = Array.from(pts.values()); return [a[0].x, a[1].x]; };
+    const one = (x, moved) => ({ mode: 'one', x: x, start: S.viewStart, moved: moved, over: 0 });
+    const setEdge = over => {                                 // over: 끝을 넘겨 끈 양(화면 너비 대비). 음수 = 더 앞(과거)쪽
+      const dir = over <= -EDGE_SHOW ? -1 : over >= EDGE_SHOW ? 1 : 0;
+      const ses = dir ? S.sessions[S.sesIdx + dir] : null;
+      const ready = Math.abs(over) >= EDGE_GO;
+      const next = !dir ? null : { dir: dir, ready: ready && !!ses, text: ses
+        ? (dir < 0 ? '◀ 이전 기록 ' : '다음 기록 ▶ ') + sessionLabel(ses) + (ready ? ' · 손을 떼면 이동' : ' · 더 끌면 이동')
+        : (dir < 0 ? '더 앞의 기록이 없습니다' : '더 뒤의 기록이 없습니다') + (S.viewSpan >= totalSpan() - 1000 ? ' (지금 기록 전체가 보이는 중)' : '') };
+      if ((S.edge && S.edge.text) !== (next && next.text)) { S.edge = next; drawCursor(); }
+    };
     el.addEventListener('pointerdown', e => {
       if (!S.tl) return;
       pts.set(e.pointerId, { x: e.clientX });
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* 일부 브라우저는 지원하지 않음 */ }
-      if (pts.size === 1) g = { mode: 'one', x: e.clientX, start: S.viewStart, moved: false, pan: S.viewSpan < totalSpan() - 1000 };
+      if (pts.size === 1) g = one(e.clientX, false);
       else if (pts.size === 2) {
         const xs = two();
+        setEdge(0);
         g = { mode: 'pinch', d0: Math.max(24, Math.abs(xs[0] - xs[1])), span0: S.viewSpan, tMid: tAt((xs[0] + xs[1]) / 2) };
       }
     });
@@ -1400,25 +1452,32 @@
       const dx = e.clientX - g.x;
       if (!g.moved && Math.abs(dx) < 8) return;
       g.moved = true;
-      if (g.pan) {
-        S.viewStart = g.start - dx / r.width * S.viewSpan;
-        clampView();
-        schedule();
-      } else {
-        scrubT = tAt(e.clientX) - pageMs() / 2;
-        if (!scrubRaf) scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; gotoRaw(scrubT, true); });
-      }
+      const want = g.start - dx / r.width * S.viewSpan;
+      S.viewStart = want;
+      clampView();
+      g.over = (want - S.viewStart) / S.viewSpan;             // 기록의 끝에 닿은 뒤 더 끈 양
+      setEdge(g.over);
+      schedule();
     });
     const end = e => {
       pts.delete(e.pointerId);
       if (!g) return;
       if (g.mode === 'pinch') {                                // 한 손가락이 남으면 그 손가락으로 이어서 끈다
-        if (pts.size === 1) g = { mode: 'one', x: Array.from(pts.values())[0].x, start: S.viewStart, moved: true, pan: S.viewSpan < totalSpan() - 1000 };
+        if (pts.size === 1) g = one(Array.from(pts.values())[0].x, true);
         else if (pts.size === 0) g = null;
         return;
       }
       const d = g; g = null;
-      if (d.moved || e.type === 'pointercancel') return;
+      const edge = S.edge;
+      setEdge(0);
+      if (e.type === 'pointercancel') return;
+      if (d.moved) {
+        if (edge && edge.ready) {                              // 앞 기록으로 가면 그 끝을, 뒤 기록으로 가면 그 처음을 보여 준다
+          const ses = S.sessions[S.sesIdx + edge.dir];
+          showSession(S.sesIdx + edge.dir, null, edge.dir < 0 ? ses.endMs - pageMs() : ses.startMs);
+        }
+        return;
+      }
       gotoRaw(tAt(e.clientX) - pageMs() / 2);
     };
     el.addEventListener('pointerup', end);
@@ -1471,21 +1530,36 @@
     cv.addEventListener('pointercancel', end);
   }
 
-  /* 날짜·시각 바로가기 */
-  const dtLocal = ms => { const d = new Date(ms); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + 'T' + p2(d.getHours()) + ':' + p2(d.getMinutes()); };
+  /* 날짜·시각 바로가기: 기록이 있는 날짜를 목록으로 고르고(다른 기록이면 그 기록을 연다), 시각을 넣는다 */
+  const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+  const dayStart = ms => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  let days = [];
   function setupJump() {
-    const el = $('jumpt');
-    el.min = dtLocal(S.tl.t0); el.max = dtLocal(S.tl.tEnd);
-    el.value = dtLocal(S.rawT);
+    days = [];
+    S.sessions.forEach((ses, si) => {
+      for (let d = dayStart(ses.startMs); d < ses.endMs; d = dayStart(d + 26 * 3600000)) {       // 26시간 뒤의 0시 = 다음 날 0시
+        const a = Math.max(d, ses.startMs), b = Math.min(dayStart(d + 26 * 3600000), ses.endMs);
+        if (b > a) days.push({ si: si, day: d, a: a, b: b });
+      }
+    });
+    $('jumpd').innerHTML = days.map((q, i) => { const d = new Date(q.day);
+      return '<option value="' + i + '">' + (d.getMonth() + 1) + '/' + d.getDate() + '(' + DOW[d.getDay()] + ') ' + fmtTime(q.a) + '~' + fmtTime(q.b - 1000) + '</option>'; }).join('');
     $('jumpmsg').textContent = '';
+    syncJump();
   }
-  function jumpTo(t) {
-    if (!S.tl) return;
-    if (!isFinite(t)) { $('jumpmsg').textContent = '날짜와 시각을 골라 주세요.'; return; }
-    const range = fmtSpan(S.files[0].startMs, S.tl.tEnd);
+  function syncJump() {
+    if (!S.tl || !days.length) return;
+    const i = days.findIndex(q => q.si === S.sesIdx && S.rawT >= q.a - 1000 && S.rawT < q.b);
+    if (i >= 0 && document.activeElement !== $('jumpd')) $('jumpd').value = String(i);
+    if (document.activeElement !== $('jumph')) $('jumph').value = fmtTime(S.rawT);
+  }
+  async function jumpTo(t, si) {
+    if (!S.tl || !isFinite(t)) return;
+    if (si !== undefined && si !== S.sesIdx) { await showSession(si, null, t); if (S.sesIdx !== si) return; }
     let msg = '';
     if (t < S.files[0].startMs - 60000 || t >= S.tl.tEnd) {
-      $('jumpmsg').textContent = '이 기록의 범위(' + range + ') 밖입니다.' + (S.sessions.length > 1 ? ' 다른 날이면 위쪽 ‘기록’ 메뉴에서 고르세요.' : '');
+      $('jumpmsg').textContent = '이 날의 기록 범위(' + fmtSpan(S.files[0].startMs, S.tl.tEnd) + ') 밖입니다.';
+      syncJump();
       return;
     }
     t = Math.max(t, S.files[0].startMs);
@@ -1498,11 +1572,22 @@
     $('jumpmsg').textContent = msg;
     if (S.viewSpan < totalSpan() - 1000) { S.viewStart = t - S.viewSpan / 2; clampView(); drawDSA(); }
     gotoRaw(t);
-    $('jumpt').value = dtLocal(S.rawT);
   }
   function bindJump() {
-    $('jumpgo').addEventListener('click', () => jumpTo(new Date($('jumpt').value).getTime()));
-    $('jumpt').addEventListener('keydown', e => { if (e.key === 'Enter') jumpTo(new Date($('jumpt').value).getTime()); });
+    $('jumpd').addEventListener('change', () => {              // 날짜를 고르면 그날 기록이 시작되는 곳으로
+      const q = days[Number($('jumpd').value)];
+      $('jumpd').blur();
+      if (q) jumpTo(q.a, q.si);
+    });
+    const byTime = () => {
+      const q = days[Number($('jumpd').value)], m = /^(\d{1,2}):(\d{2})/.exec($('jumph').value);
+      $('jumph').blur();
+      if (!q || !m) { $('jumpmsg').textContent = '시각을 넣어 주세요.'; return; }
+      const d = new Date(q.day);
+      jumpTo(new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(m[1]), Number(m[2])).getTime(), q.si);
+    };
+    $('jumph').addEventListener('change', byTime);
+    $('jumpgo').addEventListener('click', byTime);
     $('jumpfirst').addEventListener('click', () => jumpTo(S.files.length ? S.files[0].startMs : NaN));
     $('jumplast').addEventListener('click', () => { if (S.tl) jumpTo(Math.max(S.files[0].startMs, S.tl.tEnd - pageMs())); });
     $('jumpback').addEventListener('click', () => { if (S.tl) jumpTo(Math.max(S.files[0].startMs, S.rawT - 3600000)); });

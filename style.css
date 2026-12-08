@@ -79,6 +79,6 @@ details.auto { margin: 8px 12px; }
   background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 .chip i { width: 9px; height: 9px; border-radius: 50%; }
 .chip.off { opacity: .4; text-decoration: line-through; }
-input[type=datetime-local] { min-height: 34px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px;
+input[type=time] { min-height: 34px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--panel); color: var(--text); font: inherit; font-size: 14px; color-scheme: dark; max-width: 100%; }
 #jumpmsg:empty { display: none; }
