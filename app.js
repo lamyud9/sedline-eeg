@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.10.2';
+  const VERSION = 'v1.10.3';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -638,18 +638,20 @@
 
   function drawCursorBase() {
     const f = fit($('dsaov')), ctx = f.ctx;
-    ctx.clearRect(0, 0, f.w, f.h);
     if (!S.tl) return;
     const x0 = (S.rawT - S.viewStart) / S.viewSpan * f.w;
     const x1 = (S.rawT + pageMs() - S.viewStart) / S.viewSpan * f.w;
     if (x1 < 0 || x0 > f.w) return;
     ctx.fillStyle = 'rgba(255,255,255,.22)';
     ctx.fillRect(x0, 0, Math.max(1, x1 - x0), f.h - AXIS_H);
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(Math.round(x0) - 1, 0, 2, f.h - AXIS_H);
-    // 손잡이(끌어서 옮길 수 있음)
-    ctx.fillStyle = S.grab ? '#4fc3f7' : '#fff';
-    ctx.beginPath(); ctx.moveTo(x0 - 6, 0); ctx.lineTo(x0 + 6, 0); ctx.lineTo(x0, 8); ctx.closePath(); ctx.fill();
+    // 지시선: 검은 바탕 위에 흰 선(발작 표시·밝은 DSA 위에서도 보이게)
+    const xr = Math.round(x0), hh = f.h - AXIS_H;
+    ctx.fillStyle = '#000'; ctx.fillRect(xr - 3, 0, 6, hh);
+    ctx.fillStyle = S.grab ? '#4fc3f7' : '#ffe600'; ctx.fillRect(xr - 1, 0, 2, hh);   // 노랑: 발작 표시의 흰 테두리와 구분
+    // 손잡이(끌어서 옮길 수 있음): 위아래에 큰 세모
+    ctx.lineWidth = 2; ctx.strokeStyle = '#000';
+    ctx.beginPath(); ctx.moveTo(x0 - 9, 0); ctx.lineTo(x0 + 9, 0); ctx.lineTo(x0, 13); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x0 - 9, hh); ctx.lineTo(x0 + 9, hh); ctx.lineTo(x0, hh - 13); ctx.closePath(); ctx.fill(); ctx.stroke();
     if (S.grab) {
       const text = fmtTime(S.rawT, true);
       ctx.font = '700 13px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
@@ -658,7 +660,7 @@
       ctx.fillStyle = '#06202c'; ctx.fillText(text, bx + 6, 29.5);
     }
   }
-  function drawCursor() { drawCursorBase(); if (S.tl) { const f = fit($('dsaov')); drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); drawNewLine(f.ctx, f.w, f.h); drawRowLabels(f.ctx, f.h); drawEdge(f.ctx, f.w, f.h); } }
+  function drawCursor() { const f = fit($('dsaov')); f.ctx.clearRect(0, 0, f.w, f.h); if (S.tl) { drawAutoDSA(f.ctx, f.w); drawMarksDSA(f.ctx, f.w, f.h); drawNewLine(f.ctx, f.w, f.h); drawCursorBase(); drawRowLabels(f.ctx, f.h); drawEdge(f.ctx, f.w, f.h); } }
   /* 채널 이름은 SEF 선·커서·후보 띠보다 위에, 불투명한 바탕으로 그린다 */
   function drawRowLabels(ctx, h) {
     const rows = rowsDef(), rowH = (h - AXIS_H) / rows.length;
