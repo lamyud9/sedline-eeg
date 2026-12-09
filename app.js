@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.11.0';
+  const VERSION = 'v1.11.1';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -1865,14 +1865,18 @@
   function bindDrive() {
     driveLoadCfg();
     // 팀 공유 링크(#drive=…)로 들어왔으면 설정을 받아 적고 주소에서 지운다
-    const m = /[#&]drive=([\w-]+)/.exec(location.hash);
+    const m = /[#&]drive=([\w-]+)/.exec(location.hash) || /[?&]drive=([\w-]+)/.exec(location.search);
     let fromLink = false;
+    // 카카오톡 안의 브라우저는 설치한 앱과 저장 공간이 달라 설정이 앱에 들어가지 않는다. Chrome으로 넘긴다
+    // 새 판을 받느라 화면이 한 번 다시 열려도 ‘링크로 들어옴’을 잊지 않는다
+    try { if (sessionStorage.getItem('drive-auto')) fromLink = true; } catch (e) { /* 무시 */ }
+    const kakao = !!m && /KAKAOTALK/i.test(navigator.userAgent), here = location.href;
     if (m) {
       try {
         const c = JSON.parse(unb64u(m[1]));
-        if (c && driveFolderId(c.f || '') && typeof c.k === 'string' && c.k) { driveCfg = { folder: c.f, key: c.k }; localStorage.setItem(DRIVE_KEY, JSON.stringify(driveCfg)); fromLink = true; }
+        if (c && driveFolderId(c.f || '') && typeof c.k === 'string' && c.k) { driveCfg = { folder: c.f, key: c.k }; localStorage.setItem(DRIVE_KEY, JSON.stringify(driveCfg)); fromLink = true; try { sessionStorage.setItem('drive-auto', '1'); } catch (e2) { /* 무시 */ } }
       } catch (e) { /* 잘못된 링크는 무시 */ }
-      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* 무시 */ }
+      try { history.replaceState(null, '', location.pathname + location.search.replace(/[?&]drive=[\w-]+/, '').replace(/^&/, '?')); } catch (e) { /* 무시 */ }
     }
     $('drivefolder').value = driveCfg.folder; $('drivekey').value = driveCfg.key;
     const show = on => { $('drivebox').hidden = !on; $('drive').classList.toggle('primary', on); };
@@ -1898,7 +1902,11 @@
     });
     $('drivereload').addEventListener('click', () => driveRefresh(false));
     $('driveopen').addEventListener('click', () => driveOpen(Number($('drivesel').value) || 0));
-    if (fromLink) { show(true); driveMsg('팀 공유 링크의 설정을 받았습니다.'); driveRefresh(false); }
+    if (kakao) {
+      show(true);
+      $('drivemsg').innerHTML = '카카오톡 안에서 열렸습니다. Chrome으로 넘어가는 중입니다… 넘어가지 않으면 <a href="intent://' + esc(location.host + location.pathname + '?drive=' + m[1]) + '#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent(here) + ';end">여기를 눌러 Chrome으로 열기</a>';
+      try { location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(here); } catch (e) { /* 무시 */ }
+    } else if (fromLink) { show(true); driveMsg('팀 공유 링크의 설정을 받았습니다. 가장 최근 기록을 엽니다.'); driveRefresh(true); setTimeout(() => { try { sessionStorage.removeItem('drive-auto'); } catch (e) { /* 무시 */ } }, 5000); }
   }
 
   /* ---------- 그리기 묶음과 이벤트 ---------- */
