@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.10.0';
+  const VERSION = 'v1.10.1';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -1043,17 +1043,32 @@
   }
 
   /* DSA 위쪽 띠와 원본 뇌파 위 음영 */
+  const SZ_COL = '#ff2bd6';                // 발작 표시 색: DSA의 빨강·주황과 헷갈리지 않는 자홍
   function drawMarksDSA(ctx, w, h) {
-    const list = sesMarks().slice();
+    const list = sesMarks().slice().sort((x, y) => x.t0 - y.t0);
+    let szNo = list.filter(m => m.type === 'sz' && m.t1 < S.viewStart).length;   // 화면 왼쪽 밖의 발작까지 세어 번호를 잇는다
     if (editing) list.push(Object.assign({}, editing, { live: true }));
     if (S.pickLive) list.push({ t0: S.pickLive.t0, t1: S.pickLive.t1, type: 'sz', live: true, tint: true });
     for (const m of list) {
       const x0 = (m.t0 - S.viewStart) / S.viewSpan * w, x1 = (m.t1 - S.viewStart) / S.viewSpan * w;
       if (x1 < 0 || x0 > w) continue;
       const c = m.live ? '#ffffff' : mtype(m.type)[2];
-      if (m.type === 'sz' && (!m.live || m.tint)) {                    // 발작은 DSA 전체 높이로 옅게 칠해 한눈에 보이게
-        ctx.globalAlpha = m.live ? 0.28 : 0.22; ctx.fillStyle = m.live ? '#ffffff' : '#ff5252';
-        ctx.fillRect(x0, 0, Math.max(3, x1 - x0), h - AXIS_H); ctx.globalAlpha = 1;
+      if (m.type === 'sz' && (!m.live || m.tint)) {                    // 발작은 DSA 전체 높이에 진한 자홍 띠와 굵은 테두리, 위에 번호
+        const bw = Math.max(4, x1 - x0), bh = h - AXIS_H, col = m.live ? '#ffffff' : SZ_COL;
+        ctx.globalAlpha = m.live ? 0.30 : 0.38; ctx.fillStyle = col;
+        ctx.fillRect(x0, 0, bw, bh); ctx.globalAlpha = 1;
+        ctx.lineWidth = 2; ctx.strokeStyle = '#ffffff'; ctx.strokeRect(x0 - 2, 1, bw + 4, bh - 2);
+        ctx.strokeStyle = col; ctx.strokeRect(x0, 3, bw, bh - 6);
+        if (!m.live) {
+          szNo++;
+          const lab = String(szNo), tw = Math.max(18, lab.length * 8 + 10), cx = Math.max(tw / 2, Math.min(w - tw / 2, x0 + bw / 2));
+          ctx.fillStyle = SZ_COL; ctx.fillRect(cx - tw / 2, 0, tw, 17);
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1; ctx.strokeRect(cx - tw / 2 + 0.5, 0.5, tw - 1, 16);
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(lab, cx, 9);
+        }
+        ctx.fillStyle = col; ctx.fillRect(x0, bh - 9, bw, 9);
+        continue;
       }
       ctx.fillStyle = c;
       ctx.fillRect(x0, h - AXIS_H - 7, Math.max(3, x1 - x0), 7);
