@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.10.4';
+  const VERSION = 'v1.10.5';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -318,6 +318,22 @@
   function libInfo(t) { $('libinfo').textContent = t; $('libinfo').hidden = !t; }
   const hasStore = () => typeof Store !== 'undefined';
 
+  const blobSource = (name, b) => ({ name: name, size: b.size, stored: true, slice: (a, z) => b.slice(a, z).arrayBuffer() });
+  /* USB에서 읽지 못할 때: 앱 안에 저장해 둔 같은 파일이 있으면 그것으로 바꿔 준다 */
+  async function storedSource(f) {
+    if (!hasStore() || (f.src && f.src.stored)) return null;
+    try {
+      const lib = await Store.get('lib');
+      if (!lib || !lib.names) return null;
+      const keys = lib.keys || lib.names;
+      for (let i = 0; i < lib.names.length; i++) {
+        if (lib.names[i] !== f.name) continue;
+        const b = await Store.getFile(keys[i]);
+        if (b && b.size === f.src.size) return blobSource(f.name, b);
+      }
+    } catch (e) { /* 없으면 없는 대로 */ }
+    return null;
+  }
   let saveGen = 0;                         // 저장을 새로 시작하거나 지울 때마다 올려, 진행 중이던 저장을 멈춘다
   async function pruneFiles(keep) {
     const ks = await Store.fileKeys();
@@ -348,6 +364,12 @@
         sesStart: S.files.length ? S.files[0].startMs : NaN, savedAt: Date.now() });
       if (gen !== saveGen) return;
       await pruneFiles(new Set(keys));
+      // 이제부터는 USB가 아니라 앱 안에 저장한 사본에서 읽는다(USB를 빼도 원본 뇌파가 보이게)
+      for (let i = 0; i < files.length; i++) {
+        const b = await Store.getFile(keys[i]);
+        if (!live()) return;
+        if (b && b.size === files[i].src.size) files[i].src = blobSource(files[i].name, b);
+      }
       libInfo('연 기록 ' + files.length + '개 파일을 앱에 저장했습니다. 다음에는 USB 없이 앱만 열어도 바로 보입니다.');
     } catch (e) {
       libInfo('앱 안에 저장하지 못했습니다(' + ((e && e.message) || e) + '). 보는 데는 지장이 없습니다.');
@@ -374,7 +396,7 @@
       const srcs = [];
       for (let i = 0; i < lib.names.length; i++) {
         const b = await Store.getFile(keys[i]);
-        if (b) srcs.push({ name: lib.names[i], size: b.size, slice: (a, z) => b.slice(a, z).arrayBuffer() });
+        if (b) srcs.push(blobSource(lib.names[i], b));
       }
       if (!srcs.length || my !== S.loadToken) return false;
       await openSources(srcs, { origin: 'lib', cache: lib });
@@ -801,8 +823,13 @@
     const r0 = Math.floor(sA / spr), r1 = Math.min(h.nRecords, Math.ceil(sB / spr));
     if (r1 <= r0) { S.raw = null; drawRaw(); return; }
     let buf;
-    try { buf = await f.src.slice(h.headerBytes + r0 * h.recordBytes, h.headerBytes + r1 * h.recordBytes); }
-    catch (e) { S.raw = null; drawRaw('파일을 읽지 못했습니다. USB를 뺐다면 다시 꽂거나 앱에 저장된 기록을 여세요'); return; }
+    const a0 = h.headerBytes + r0 * h.recordBytes, a1 = h.headerBytes + r1 * h.recordBytes;
+    try { buf = await f.src.slice(a0, a1); }
+    catch (e) {
+      const alt = await storedSource(f);                                   // USB를 뺐으면 앱 안의 사본으로
+      try { if (!alt) throw e; f.src = alt; buf = await alt.slice(a0, a1); }
+      catch (e2) { S.raw = null; drawRaw(poolSaving ? '파일을 읽지 못했습니다. 앱에 저장하는 중에 USB를 뺀 것 같습니다. USB를 다시 꽂고 ‘↻ edf’를 눌러 주세요' : '파일을 읽지 못했습니다. USB를 다시 꽂고 ‘↻ edf’를 눌러 주세요'); return; }
+    }
     if (S.files.indexOf(f) < 0) return;                                    // 그 사이 다른 기록을 열었음
     const dig = EDF.decodeRecords(buf, h, r1 - r0);
     const ch = dig.slice(0, S.nCh).map((d, i) => EDF.toPhysical(d, h.eeg[i]));
