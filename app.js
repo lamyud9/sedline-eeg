@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.10.3';
+  const VERSION = 'v1.10.4';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -646,7 +646,7 @@
     ctx.fillRect(x0, 0, Math.max(1, x1 - x0), f.h - AXIS_H);
     // 지시선: 검은 바탕 위에 흰 선(발작 표시·밝은 DSA 위에서도 보이게)
     const xr = Math.round(x0), hh = f.h - AXIS_H;
-    ctx.fillStyle = '#000'; ctx.fillRect(xr - 3, 0, 6, hh);
+    ctx.fillStyle = '#000'; ctx.fillRect(xr - 2, 0, 4, hh);
     ctx.fillStyle = S.grab ? '#4fc3f7' : '#ffe600'; ctx.fillRect(xr - 1, 0, 2, hh);   // 노랑: 발작 표시의 흰 테두리와 구분
     // 손잡이(끌어서 옮길 수 있음): 위아래에 큰 세모
     ctx.lineWidth = 2; ctx.strokeStyle = '#000';
