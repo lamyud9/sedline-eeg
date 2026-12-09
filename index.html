@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="style.css?v=190">
+<link rel="stylesheet" href="style.css?v=1100">
 </head>
 <body>
 <header>
@@ -55,8 +55,10 @@
       <span>~</span>
       <input id="dbhi" type="number" step="1" inputmode="decimal">
       <button class="btn mini" id="dbauto" type="button">자동</button>
-      <span class="hint">누르기·끌기: 막대 이동 · 길게 누른 뒤 끌기: 앞뒤 시간·기록 · 두 손가락: 확대</span>
+      <button class="btn mini" id="szpick" type="button" title="DSA에서 눌러 발작을 표시">발작 찍기</button>
+      <span class="hint" id="dsahint">누르기·끌기: 막대 이동 · 길게 누른 뒤 끌기: 앞뒤 시간·기록 · 두 손가락: 확대</span>
     </div>
+    <div id="pickmsg" class="libinfo pickmsg" hidden></div>
     <div class="cvwrap" id="dsawrap"><canvas id="dsa"></canvas><canvas id="dsaov" class="ov"></canvas></div>
     <div class="row">
       <h2>추세</h2>
@@ -156,6 +158,23 @@
       <div class="autonote">규칙으로 찾은 “확인할 곳”이며 진단이 아닙니다. 발작을 놓치거나 잡음을 잡을 수 있으니 반드시 원본 뇌파로 확인하세요. 누르면 그 시각으로 가고, ‘표시로’는 판독 표시로 옮깁니다.</div>
       <div id="autolist" class="marklist autolist"></div>
     </details>
+    <details class="auto" id="statbox">
+      <summary>발작 통계 <span class="lbl">시간당 횟수 · 지속시간 · 부담 · 일별·주별 비교</span></summary>
+      <div class="row">
+        <select id="statsrc" title="무엇을 발작으로 셀지">
+          <option value="mark" selected>확인한 표시</option><option value="auto">자동 후보(미확인)</option>
+        </select>
+        <select id="statunit" title="묶는 단위">
+          <option value="day" selected>일별</option><option value="week">주별</option><option value="hour">시간대별</option>
+        </select>
+        <select id="statday" title="날짜" hidden></select>
+        <button class="btn mini" id="statcopy" type="button">통계 복사</button>
+      </div>
+      <div class="cvwrap" id="statwrap"><canvas id="statcv"></canvas></div>
+      <div id="stattab" class="stattab"></div>
+      <div id="statmsg" class="libinfo"></div>
+      <div class="autonote">‘확인한 표시’는 ‘발작 의심’으로 표시한 것만 셉니다(겹치면 하나로). 표시하지 않은 구간은 발작이 없는 것으로 계산되므로, <b>끝까지 훑어본 날끼리만</b> 비교하세요. 시간당 횟수와 부담(%)은 실제로 기록된 시간으로 나눕니다. ‘자동 후보’는 보통 기준의 파워 급증으로, 잡음이 섞이고 놓친 발작이 있는 미확인 값입니다. 이 기기에서 연 적이 있는 기록만 들어갑니다.</div>
+    </details>
     <div class="row"><textarea id="reptext" rows="4" placeholder="종합 소견을 적으세요. 자동으로 이 기기에 저장됩니다."></textarea></div>
     <div id="repmsg" class="libinfo" hidden></div>
   </section>
@@ -169,7 +188,7 @@
       <li>네 채널이 화면 하나의 세로축을 나눠 쓰므로 <b>채널마다 잘리는 한계가 다릅니다</b>. 예를 들어 10 µV/mm 설정에서 L1은 +65 µV, R2는 −62 µV에서 먼저 잘립니다. 한쪽 채널만 잘려 좌우 비대칭처럼 보일 수 있습니다.</li>
       <li>진폭은 화면 설정에 따른 단계(10 µV/mm에서 1.67 µV)로 저장됩니다. 몇 µV 이하의 낮은 뇌파는 계단 모양으로 보입니다.</li>
       <li>파일의 시각은 장비 시계 기준이며, 실제 시각과 수 분에서 수십 분 어긋난 기록이 있었습니다. 다른 장비와 시각을 맞춰 볼 때 주의하세요.</li>
-      <li>장비는 EDF를 150개(약 75시간)까지만 보관하고 오래된 것부터 지웁니다. 2~3일마다 내려받으세요.</li>
+      <li>장비는 EDF를 150개(약 75시간)까지 보관하는 것으로 보입니다. 가득 차면 측정 중이어도 저장이 멈춘 적이 있으니(2026-12-07), 회진 때마다 기록 끝 시각이 지금 시각과 가까운지 확인하세요. 비우려면 Masimo 직원에게 SD카드 포맷을 요청합니다.</li>
       <li>기록 중 화면 속도(mm/s)를 바꾸면 파일에 표시 없이 표본 속도가 달라져 주파수가 2배 또는 절반으로 보일 수 있습니다.</li>
       <li>원본 뇌파는 뇌파 관례대로 <b>음(−)전위가 위쪽</b>입니다. SedLine 화면과 위아래가 반대로 보이면 알려 주세요.</li>
       <li>DSA와 추세는 10초 단위로 계산합니다. 파일의 처음과 끝에 남는 10초 미만 구간은 부분 구간으로 표시됩니다.</li>
@@ -184,10 +203,10 @@
 
 <footer>비공식 도구 · 기기 안에서만 계산 · <span id="ver"></span> · <button id="update" class="linkbtn" type="button">새 판 확인</button></footer>
 
-<script src="edf.js?v=190"></script>
-<script src="dsp.js?v=190"></script>
-<script src="demo.js?v=190"></script>
-<script src="store.js?v=190"></script>
-<script src="app.js?v=190"></script>
+<script src="edf.js?v=1100"></script>
+<script src="dsp.js?v=1100"></script>
+<script src="demo.js?v=1100"></script>
+<script src="store.js?v=1100"></script>
+<script src="app.js?v=1100"></script>
 </body>
 </html>

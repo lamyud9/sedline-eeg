@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.9.0';
+  const VERSION = 'v1.10.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -15,7 +15,7 @@
 
   const S = {
     files: [], tl: null, nCh: 0, labels: [], sides: [], sideGuess: false,
-    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, newFrom: NaN, newAt: NaN, grab: false, hold: false, rawBusy: false, rawAgain: false, trc: null,
+    sessions: [], sesIdx: 0, poolNotes: [], origin: '', poolToken: 0, curKey: '', edge: null, newFrom: NaN, newAt: NaN, grab: false, hold: false, pick: false, pickLive: null, rawBusy: false, rawAgain: false, trc: null,
     viewStart: 0, viewSpan: 0, rawT: 0, raw: null, rawToken: 0, loadToken: 0,
     dbLo: -10, dbHi: 30
   };
@@ -202,6 +202,7 @@
     if (S.sideGuess) S.sides = S.labels.map((l, i) => (i % 2 === 0 ? 'L' : 'R'));   // L1,R1,L2,R2 순서로 가정
     S.raw = null;
     updateSeen(files, tl);
+    logCoverage(files);
     // 지난번에 연 뒤 새로 들어온 자료가 있으면 그 시작점부터 보여 준다
     S.rawT = isFinite(at) ? Math.max(files[0].startMs, Math.min(at, tl.tEnd - 1000)) : isFinite(S.newFrom) ? newStart() : files[0].startMs;
     S.curKey = key; S.edge = null;
@@ -216,6 +217,7 @@
     showNewInfo();
     setupJump();
     runAuto();
+    logAuto();
     loadRaw();
     if (S.origin === 'lib') libInfo('앱에 저장해 둔 기록입니다. 새 기록은 ‘폴더’나 ‘파일’로 여세요.');
     else if (S.origin !== 'file' && S.origin !== 'folder') libInfo('');
@@ -1012,6 +1014,7 @@
 
   function renderMarks() {
     updatePreview();
+    renderStats();
     const list = sesMarks();
     $('marklist').innerHTML = list.length ? list.map((m, i) => {
       const t = mtype(m.type);
@@ -1043,10 +1046,15 @@
   function drawMarksDSA(ctx, w, h) {
     const list = sesMarks().slice();
     if (editing) list.push(Object.assign({}, editing, { live: true }));
+    if (S.pickLive) list.push({ t0: S.pickLive.t0, t1: S.pickLive.t1, type: 'sz', live: true, tint: true });
     for (const m of list) {
       const x0 = (m.t0 - S.viewStart) / S.viewSpan * w, x1 = (m.t1 - S.viewStart) / S.viewSpan * w;
       if (x1 < 0 || x0 > w) continue;
       const c = m.live ? '#ffffff' : mtype(m.type)[2];
+      if (m.type === 'sz' && (!m.live || m.tint)) {                    // 발작은 DSA 전체 높이로 옅게 칠해 한눈에 보이게
+        ctx.globalAlpha = m.live ? 0.28 : 0.22; ctx.fillStyle = m.live ? '#ffffff' : '#ff5252';
+        ctx.fillRect(x0, 0, Math.max(3, x1 - x0), h - AXIS_H); ctx.globalAlpha = 1;
+      }
       ctx.fillStyle = c;
       ctx.fillRect(x0, h - AXIS_H - 7, Math.max(3, x1 - x0), 7);
       ctx.globalAlpha = 0.6; ctx.fillRect(Math.round(x0), 0, 1, h - AXIS_H); ctx.globalAlpha = 1;
@@ -1128,6 +1136,12 @@
       out.push((i + 1) + '. ' + fmtSpan(m.t0, m.t1) + ' (' + fmtLen(m.t1 - m.t0) + ') ' + mtype(m.type)[1] + ' · ' + m.side + (m.note ? ' — ' + m.note : ''));
     });
     if (!list.length) out.push('없음');
+    const sl = statReportLines();
+    if (sl.length) {
+      out.push('');
+      out.push('[발작 통계 · ‘발작 의심’ 표시 기준, 기록된 시간으로 나눔]');
+      sl.forEach(l => out.push(l));
+    }
     out.push('');
     out.push('[종합 소견]');
     out.push($('reptext').value.trim() || '(작성하지 않음)');
@@ -1444,6 +1458,277 @@
     $('autolist').addEventListener('click', onAutoClick);
   }
 
+  /* ---------- 발작 통계 ----------
+     발작 = ‘발작 의심’ 표시(확인한 것) 또는 자동 후보의 파워 급증(미확인). 겹치는 것은 하나로 합친다.
+     분모는 실제로 기록된 시간. 이 기기에서 연 적이 있는 파일의 시간 범위를 적어 두고(covLog) 그것으로 계산한다 */
+  const COV_KEY = 'sedline-eeg-covlog', AUTOLOG_KEY = 'sedline-eeg-autolog';
+  const COV_JOIN_MS = 5000;               // 파일 사이가 이보다 짧게 비면 이어진 기록으로 본다
+  const STAT_MIN_REC_MS = 10 * 60000;     // 기록이 이보다 짧은 구간은 시간당 횟수를 내지 않는다
+  let covLog = [], autoLog = [], demoAuto = [];     // 각 항목: [시작, 끝, 파일 이름]
+  function logCoverage(files) {
+    if (S.origin === 'demo') return;
+    const idx = new Map(covLog.map((c, i) => [c[2] + '|' + c[0], i]));
+    let ch = false;
+    for (const f of files) {
+      const k = f.name + '|' + f.startMs, i = idx.get(k);
+      if (i === undefined) { covLog.push([f.startMs, f.endMs, f.name]); idx.set(k, covLog.length - 1); ch = true; }
+      else if (covLog[i][1] !== f.endMs) { covLog[i][1] = f.endMs; ch = true; }
+    }
+    if (!ch) return;
+    covLog.sort((a, b) => a[0] - b[0]);
+    if (covLog.length > 4000) covLog = covLog.slice(-4000);
+    writeList(COV_KEY, covLog);
+  }
+  /* 지금 연 기록의 자동 후보(보통 기준의 파워 급증)를 적어 둔다. 같은 파일의 예전 결과는 바꿔 넣는다 */
+  function logAuto() {
+    if (!S.tl) return;
+    const sur = [];                                         // 파일마다 그 파일에 걸친 조각으로 나눠 적는다: [시작, 끝, 파일 이름, 파일 시작]
+    for (const c of detectCandidates('mid')) {
+      if (c.kind !== 'surge') continue;
+      for (const f of S.files) {
+        const a = Math.max(c.t0, f.startMs), b = Math.min(c.t1, f.endMs);
+        if (b > a) sur.push([a, b, f.name, f.startMs]);
+      }
+    }
+    if (S.origin === 'demo') { demoAuto = sur; renderStats(); return; }
+    const cur = new Set(S.files.map(f => f.name + '|' + f.startMs));
+    const kept = new Set(covLog.map(c => c[2] + '|' + c[0]));   // 기록 시간(분모)이 남아 있는 파일의 후보만 둔다
+    autoLog = autoLog.filter(a => !cur.has(a[2] + '|' + a[3]) && kept.has(a[2] + '|' + a[3])).concat(sur).sort((a, b) => a[0] - b[0]);
+    writeList(AUTOLOG_KEY, autoLog);
+    renderStats();
+  }
+  /* 구간 목록을 시작 순으로 놓고 겹치는 것(join 이하로 떨어진 것 포함)을 합친다 */
+  function mergeIv(list, join) {
+    const a = list.filter(v => v[1] > v[0]).map(v => [v[0], v[1]]).sort((x, y) => x[0] - y[0]), out = [];
+    for (const v of a) {
+      const last = out[out.length - 1];
+      if (last && v[0] <= last[1] + (join || 0)) last[1] = Math.max(last[1], v[1]);
+      else out.push(v);
+    }
+    return out;
+  }
+  function ivOverlap(iv, a, b) {
+    let s = 0;
+    for (const v of iv) { if (v[0] >= b) break; const o = Math.min(b, v[1]) - Math.max(a, v[0]); if (o > 0) s += o; }
+    return s;
+  }
+  /* 통계에 쓸 기록 범위와 발작 목록. src: 'mark'(확인한 표시) 또는 'auto'(자동 후보) */
+  function statData(src) {
+    const demo = S.origin === 'demo';
+    const covSrc = demo ? S.files.map(f => [f.startMs, f.endMs, f.name]) : covLog;
+    const names = new Set(covSrc.map(c => c[2])), keys = new Set(covSrc.map(c => c[2] + '|' + c[0]));
+    const cov = mergeIv(covSrc, 0), covJ = mergeIv(covSrc, COV_JOIN_MS);
+    const raw = src === 'auto'
+      ? (demo ? demoAuto : autoLog).filter(a => keys.has(a[2] + '|' + a[3]))
+      : marks.filter(m => m.type === 'sz' && m.file && names.has(m.file)).map(m => [m.t0, m.t1]);
+    // 기록된 시간 안으로 잘라 낸다(기록 밖으로 나간 부분은 세지 않는다)
+    const ev = [];
+    for (const e of mergeIv(raw, src === 'auto' ? 1500 : 0)) {      // 자동 후보는 파일 경계에서 나뉜 조각을 다시 잇는다
+      let t0 = NaN, t1 = NaN;
+      for (const v of covJ) {
+        const a = Math.max(e[0], v[0]), b = Math.min(e[1], v[1]);
+        if (b > a) { if (isNaN(t0)) t0 = a; t1 = b; }
+      }
+      if (!isNaN(t0)) ev.push([t0, t1]);
+    }
+    return { cov: cov, covJ: covJ, ev: mergeIv(ev, 0) };
+  }
+  const startOfDay = (ms, add) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + (add || 0)).getTime(); };
+  function statBins(unit, cov, day) {
+    const bins = [];
+    if (!cov.length) return bins;
+    const first = cov[0][0], last = cov[cov.length - 1][1];
+    if (unit === 'hour') {
+      const d = new Date(day);
+      for (let h = 0; h < 24; h++) {
+        bins.push({ a: new Date(d.getFullYear(), d.getMonth(), d.getDate(), h).getTime(), b: new Date(d.getFullYear(), d.getMonth(), d.getDate(), h + 1).getTime(), label: h + '시' });
+      }
+    } else if (unit === 'week') {                          // 월요일에 시작하는 주
+      let a = startOfDay(first, -((new Date(first).getDay() + 6) % 7));
+      while (a < last) { const b = startOfDay(a, 7); bins.push({ a: a, b: b, label: md(a) + '~' + md(startOfDay(b, -1)) }); a = b; }
+    } else {
+      let a = startOfDay(first, 0);
+      while (a < last) { const b = startOfDay(a, 1); bins.push({ a: a, b: b, label: md(a) + '(' + DOW[new Date(a).getDay()] + ')' }); a = b; }
+    }
+    return bins;
+  }
+  function statRow(label, rec, durs, szMs, isi, a) {
+    const n = durs.length, sum = durs.reduce((s, v) => s + v, 0);
+    return { label: label, a: a, rec: rec, n: n, rate: rec >= STAT_MIN_REC_MS ? n / (rec / 3600000) : NaN,
+      mean: n ? sum / n : NaN, med: n ? median(durs) : NaN, max: n ? Math.max.apply(null, durs) : NaN,
+      szMs: szMs, burden: rec > 0 ? 100 * szMs / rec : NaN, isi: isi.length ? median(isi) : NaN, nIsi: isi.length,
+      durs: durs, isiAll: isi };
+  }
+  /* 구간별 통계. 횟수는 발작이 시작된 구간에 넣고, 발작 시간(부담)은 구간에 걸친 만큼 나눠 넣는다 */
+  function computeStats(src, unit, day) {
+    const d = statData(src), bins = statBins(unit, d.cov, day), rows = [];
+    for (const bn of bins) {
+      const rec = ivOverlap(d.cov, bn.a, bn.b);
+      if (rec <= 0) continue;
+      const durs = [], isi = [];
+      let szMs = 0;
+      d.ev.forEach((e, i) => {
+        const a = Math.max(e[0], bn.a), b = Math.min(e[1], bn.b);
+        if (b > a) szMs += ivOverlap(d.cov, a, b);
+        if (e[0] < bn.a || e[0] >= bn.b) return;
+        durs.push(ivOverlap(d.cov, e[0], e[1]));            // 기록이 끊긴 사이는 지속시간에 넣지 않는다
+        if (i > 0) {                                        // 앞 발작이 끝난 뒤 이 발작이 시작될 때까지. 그 사이 기록이 끊겼으면 뺀다
+          const gap = e[0] - d.ev[i - 1][1];
+          if (gap > 0 && ivOverlap(d.covJ, d.ev[i - 1][1], e[0]) >= gap - 1000) isi.push(gap);
+        }
+      });
+      rows.push(statRow(bn.label, rec, durs, Math.min(szMs, rec), isi, bn.a));
+    }
+    const all = statRow('합계', rows.reduce((s, r) => s + r.rec, 0), [].concat.apply([], rows.map(r => r.durs)),
+      rows.reduce((s, r) => s + r.szMs, 0), [].concat.apply([], rows.map(r => r.isiAll)));
+    return { rows: rows, total: all, nEv: d.ev.length, days: d.cov.length ? statBins('day', d.cov).filter(b => ivOverlap(d.cov, b.a, b.b) > 0) : [] };
+  }
+  const fmtRec = ms => (ms >= 3600000 ? (ms / 3600000).toFixed(1) + '시간' : Math.round(ms / 60000) + '분');
+  const fmtNum = (v, k) => (isFinite(v) ? v.toFixed(k) : '–');
+  const fmtLenOr = v => (isFinite(v) ? fmtLen(v) : '–');
+  const STAT_HEAD = ['구간', '기록', '횟수', '시간당', '평균 지속', '중앙 지속', '최장', '부담', '간격(중앙)'];
+  const statCells = r => [r.label, fmtRec(r.rec), String(r.n), fmtNum(r.rate, 2), fmtLenOr(r.mean), fmtLenOr(r.med), fmtLenOr(r.max),
+    isFinite(r.burden) ? r.burden.toFixed(r.burden < 10 ? 2 : 1) + '%' : '–', fmtLenOr(r.isi)];
+  let statLast = null;
+  function renderStats() {
+    const box = $('statbox');
+    if (!box || !box.open) return;
+    const src = $('statsrc').value, unit = $('statunit').value;
+    // 시간대별일 때 고를 날짜 목록
+    const base = computeStats(src, 'day');
+    const sel = $('statday'), prev = sel.value;
+    sel.innerHTML = base.days.map(b => '<option value="' + b.a + '">' + esc(b.label) + '</option>').join('');
+    const cur = S.tl ? String(startOfDay(S.rawT, 0)) : '';
+    sel.value = base.days.some(b => String(b.a) === prev) ? prev : base.days.some(b => String(b.a) === cur) ? cur : (base.days.length ? String(base.days[base.days.length - 1].a) : '');
+    sel.hidden = unit !== 'hour';
+    const day = Number(sel.value) || 0;
+    const st = unit === 'day' ? base : computeStats(src, unit, day);
+    const other = computeStats(src === 'auto' ? 'mark' : 'auto', unit, day);
+    statLast = { st: st, src: src, unit: unit };
+    if (!st.rows.length) {
+      $('stattab').innerHTML = '<div class="mempty">아직 계산할 기록이 없습니다. 기록을 열면 그 시간 범위가 쌓입니다.</div>';
+      drawStatChart([], [], src); return;
+    }
+    const tr = (r, cls) => '<tr' + (cls ? ' class="' + cls + '"' : '') + '>' + statCells(r).map((c, i) => '<td' + (i ? '' : ' class="l"') + '>' + esc(c) + '</td>').join('') + '</tr>';
+    $('stattab').innerHTML = '<table class="stat"><thead><tr>' + STAT_HEAD.map((h, i) => '<th' + (i ? '' : ' class="l"') + '>' + h + '</th>').join('') + '</tr></thead><tbody>' +
+      st.rows.map(r => tr(r)).join('') + tr(st.total, 'sum') + '</tbody></table>';
+    // 그림은 두 기준을 나란히: 확인한 표시와 자동 후보
+    const byLabel = new Map(other.rows.map(r => [r.a, r]));
+    const mk = src === 'mark' ? st.rows : st.rows.map(r => byLabel.get(r.a) || null);
+    const au = src === 'auto' ? st.rows : st.rows.map(r => byLabel.get(r.a) || null);
+    drawStatChart(st.rows.map(r => r.label), [mk, au], src);
+  }
+  function drawStatChart(labels, series, src) {
+    const f = fit($('statcv')), ctx = f.ctx, w = f.w, h = f.h;
+    ctx.clearRect(0, 0, w, h);
+    if (!labels.length) return;
+    const padL = 34, padB = 18, padT = 16, n = labels.length;
+    const val = r => (r && isFinite(r.rate) ? r.rate : NaN);
+    let vmax = 0;
+    for (const s of series) for (const r of s) if (isFinite(val(r))) vmax = Math.max(vmax, val(r));
+    vmax = vmax > 0 ? vmax * 1.15 : 1;
+    ctx.font = '11px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+    ctx.strokeStyle = '#2a3644'; ctx.fillStyle = '#93a1b1'; ctx.lineWidth = 1;
+    for (let k = 0; k <= 2; k++) {
+      const y = padT + (h - padT - padB) * (1 - k / 2);
+      ctx.beginPath(); ctx.moveTo(padL, Math.round(y) + 0.5); ctx.lineTo(w, Math.round(y) + 0.5); ctx.stroke();
+      ctx.textAlign = 'right'; ctx.fillText((vmax * k / 2).toFixed(vmax < 3 ? 1 : 0), padL - 4, y);
+    }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = '#ff5252'; ctx.fillRect(padL, 2, 9, 9); ctx.fillStyle = '#93a1b1'; ctx.fillText('확인한 표시', padL + 13, 1);
+    ctx.fillStyle = '#90a4ae'; ctx.fillRect(padL + 84, 2, 9, 9); ctx.fillStyle = '#93a1b1'; ctx.fillText('자동 후보(미확인) · 시간당 횟수', padL + 97, 1);
+    const gw = (w - padL) / n, bw = Math.max(2, Math.min(18, gw * 0.36));
+    const every = Math.max(1, Math.ceil(n * 44 / (w - padL)));
+    for (let i = 0; i < n; i++) {
+      const cx = padL + gw * (i + 0.5);
+      [['#ff5252', -bw], ['#90a4ae', 0]].forEach((c, k) => {
+        const v = val(series[k][i]);
+        if (!isFinite(v)) return;
+        const bh = (h - padT - padB) * v / vmax;
+        ctx.fillStyle = c[0];
+        ctx.fillRect(cx + c[1], h - padB - bh, bw, Math.max(v > 0 ? 1 : 0, bh));
+      });
+      if (i % every === 0) { ctx.fillStyle = '#93a1b1'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillText(labels[i].replace(/\(.\)$/, ''), cx, h - 2); }
+    }
+  }
+  const STAT_SRC = { mark: '확인한 표시(‘발작 의심’)', auto: '자동 후보(보통 기준의 파워 급증, 미확인)' };
+  const STAT_UNIT = { day: '일별', week: '주별(월~일)', hour: '시간대별' };
+  function statText() {
+    if (!statLast || !statLast.st.rows.length) return '';
+    const s = statLast, out = [];
+    out.push('SedLine 발작 통계 · ' + STAT_UNIT[s.unit] + (s.unit === 'hour' ? ' ' + md(Number($('statday').value)) : '') + ' · 기준: ' + STAT_SRC[s.src]);
+    out.push(STAT_HEAD.join('\t'));
+    for (const r of s.st.rows.concat([s.st.total])) out.push(statCells(r).join('\t'));
+    out.push('※ 시간당 횟수와 부담은 실제로 기록된 시간으로 나눈 값입니다. 전두부 4채널 기준이며 정식 뇌파 판독을 대신하지 않습니다.');
+    return out.join('\n');
+  }
+  /* 판독문에 넣는 줄: 지금 연 기록에 걸친 날의 확인한 발작 */
+  function statReportLines() {
+    if (!S.tl) return [];
+    const st = computeStats('mark', 'day');
+    const days = statBins('day', [[S.tl.t0, S.tl.tEnd]]).map(b => b.a);
+    return st.rows.filter(r => days.indexOf(r.a) >= 0 && (r.n > 0 || r.szMs > 0)).map(r =>
+      '- ' + r.label + ': 기록 ' + fmtRec(r.rec) + ', 발작 ' + r.n + '회(시간당 ' + fmtNum(r.rate, 2) + '회), 평균 ' + fmtLenOr(r.mean) + ', 최장 ' + fmtLenOr(r.max) +
+      ', 부담 ' + (isFinite(r.burden) ? r.burden.toFixed(2) + '%' : '–'));
+  }
+  function bindStats() {
+    covLog = readList(COV_KEY).filter(c => Array.isArray(c) && isFinite(c[0]) && isFinite(c[1]) && c[1] > c[0] && typeof c[2] === 'string');
+    autoLog = readList(AUTOLOG_KEY).filter(c => Array.isArray(c) && isFinite(c[0]) && isFinite(c[1]) && c[1] > c[0] && typeof c[2] === 'string' && isFinite(c[3]));
+    $('statbox').addEventListener('toggle', renderStats);
+    ['statsrc', 'statunit', 'statday'].forEach(id => $(id).addEventListener('change', renderStats));
+    $('statcopy').addEventListener('click', async () => {
+      const t = statText();
+      if (!t) return;
+      try { await navigator.clipboard.writeText(t); $('statmsg').textContent = '통계를 복사했습니다.'; }
+      catch (e) { $('statmsg').textContent = '복사하지 못했습니다.'; }
+    });
+    window.addEventListener('resize', renderStats);
+  }
+
+  /* ---------- DSA에서 발작 찍기 ---------- */
+  function pickMsg(t) { $('pickmsg').textContent = t; $('pickmsg').hidden = !t; }
+  function addSzMark(t0, t1, side, note) {
+    const f = fileAt(t0) || fileAt(t1 - 1) || S.files.find(x => x.endMs > t0 && x.startMs < t1);
+    if (!f) { pickMsg('이 구간에는 기록이 없어 표시할 수 없습니다.'); return false; }
+    let id = Date.now();
+    while (marks.some(m => m.id === id)) id++;
+    marks.push({ id: id, t0: t0, t1: t1, type: 'sz', side: side || '양측', note: note || '', file: f.name });
+    writeList(MARK_KEY, marks);
+    renderMarks(); drawCursor(); drawRaw();
+    pickMsg('발작으로 표시했습니다: ' + fmtSpan(t0, t1) + ' (' + fmtLen(t1 - t0) + '). 아래 원본 뇌파로 확인하세요. 다시 누르면 지워집니다.');
+    return true;
+  }
+  /* 찍기 상태에서 한 번 누름: 표시된 발작이면 지우고, 자동 후보(파워 급증)면 발작으로 표시한다 */
+  function pickTap(t, tol) {
+    const dist = m => (t < m.t0 ? m.t0 - t : t > m.t1 ? t - m.t1 : 0);
+    const hit = sesMarks().filter(m => m.type === 'sz' && dist(m) <= tol).sort((x, y) => dist(x) - dist(y))[0];
+    if (hit) {
+      marks = marks.filter(x => x.id !== hit.id);
+      writeList(MARK_KEY, marks);
+      if (editing && editing.id === hit.id) closeEditor();
+      renderMarks(); drawCursor(); drawRaw();
+      pickMsg('발작 표시를 지웠습니다: ' + fmtSpan(hit.t0, hit.t1));
+      return;
+    }
+    const near = cands.filter(c => c.kind === 'surge' && dist(c) <= tol).sort((x, y) => dist(x) - dist(y))[0];
+    if (near) {
+      if (addSzMark(near.t0, near.t1, near.side, '자동 후보(파워 급증): ' + near.detail)) gotoRaw(Math.max(S.tl.t0, near.t0 - pageMs() / 4));
+      return;
+    }
+    gotoRaw(t - pageMs() / 2);
+    pickMsg('여기에는 자동 후보가 없습니다. 발작 구간의 처음부터 끝까지 끌어서 지정하세요.');
+  }
+  function setPick(on) {
+    S.pick = on; S.pickLive = null;
+    $('szpick').classList.toggle('primary', on);
+    $('szpick').textContent = on ? '발작 찍기 켜짐' : '발작 찍기';
+    $('dsahint').textContent = on
+      ? '빨간 줄(자동 후보) 누르기: 발작으로 표시 · 끌기: 구간 지정 · 표시된 발작 누르기: 지우기'
+      : '누르기·끌기: 막대 이동 · 길게 누른 뒤 끌기: 앞뒤 시간·기록 · 두 손가락: 확대';
+    pickMsg('');
+    drawCursor();
+  }
+
   /* ---------- 그리기 묶음과 이벤트 ---------- */
   let raf = 0;
   function drawAll() { drawDSA(); drawTrend(); drawRaw(); }
@@ -1489,6 +1774,7 @@
         }, HOLD_MS);
       } else if (pts.size === 2) {
         stopTimer();
+        if (S.pickLive) { S.pickLive = null; pickMsg(''); drawCursor(); }   // 구간을 끌던 중 두 번째 손가락: 지정 취소
         const xs = two();
         setEdge(0);
         setFlags(false, false);
@@ -1514,8 +1800,18 @@
       if (g.mode === 'wait') {
         if (Math.abs(dx) < 8) return;
         stopTimer();
-        g.mode = 'cursor';                                     // 바로 끌면 커서(막대)를 옮긴다
-        setFlags(true, false);
+        if (S.pick && el.id === 'dsaov') { g.mode = 'pick'; g.t0 = tAt(g.x); }   // 찍기 상태: 끌어서 발작 구간을 지정
+        else { g.mode = 'cursor'; setFlags(true, false); }     // 바로 끌면 커서(막대)를 옮긴다
+      }
+      if (g.mode === 'pick' && !S.pick) { g.mode = 'none'; return; }   // 끄는 중에 찍기를 끄면 그만둔다
+      if (g.mode === 'none') return;
+      if (g.mode === 'pick') {
+        g.moved = true;
+        const lim = v => Math.max(S.tl.t0, Math.min(S.tl.tEnd, v)), t = tAt(e.clientX);
+        S.pickLive = { t0: lim(Math.min(g.t0, t)), t1: lim(Math.max(g.t0, t)) };
+        pickMsg('구간: ' + fmtSpan(S.pickLive.t0, S.pickLive.t1) + ' (' + fmtLen(S.pickLive.t1 - S.pickLive.t0) + ')');
+        drawCursor();
+        return;
       }
       if (g.mode === 'cursor') {
         g.moved = true;
@@ -1550,8 +1846,16 @@
       const edge = S.edge;
       setEdge(0);
       setFlags(false, false);
+      if (d.mode === 'pick') {
+        const pl = S.pickLive; S.pickLive = null;
+        if (e.type === 'pointercancel' || !pl || !S.pick) { pickMsg(''); drawCursor(); return; }
+        if (pl.t1 - pl.t0 < 5000) { pickMsg('구간이 너무 짧습니다(5초 미만). 화면을 확대한 뒤 다시 끌어 주세요.'); drawCursor(); return; }
+        if (addSzMark(pl.t0, pl.t1, '양측', 'DSA에서 구간 지정')) gotoRaw(Math.max(S.tl.t0, pl.t0 - pageMs() / 4));
+        return;
+      }
       if (d.mode === 'cursor') { gotoRaw(S.rawT); return; }
       if (e.type === 'pointercancel') return;
+      if (d.mode === 'wait' && S.pick && el.id === 'dsaov') { pickTap(tAt(e.clientX), S.viewSpan * 8 / el.getBoundingClientRect().width); return; }
       if (d.mode === 'wait') { gotoRaw(tAt(e.clientX) - pageMs() / 2); return; }
       if (d.moved && edge && edge.ready) {                     // 앞 기록으로 가면 그 끝을, 뒤 기록으로 가면 그 처음을 보여 준다
         const ses = S.sessions[S.sesIdx + edge.dir];
@@ -1826,6 +2130,8 @@
     bindRaw();
     bindReading();
     bindAuto();
+    bindStats();
+    $('szpick').addEventListener('click', () => setPick(!S.pick));
     bindJump();
     $('update').addEventListener('click', forceUpdate);
     let rt = 0;

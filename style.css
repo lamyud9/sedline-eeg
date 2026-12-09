@@ -90,3 +90,11 @@ input[type=time] { min-height: 34px; padding: 0 6px; border: 1px solid var(--lin
 .repprev { margin: 4px 12px 8px; padding: 10px 12px; border: 1px solid var(--line, #2a3340); border-radius: 10px; background: rgba(255,255,255,.04);
   font: 13.5px/1.6 system-ui, sans-serif; white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow: auto; user-select: text; }
 #readsec { scroll-margin-top: 120px; }
+#statwrap { height: 150px; margin: 6px 12px; width: auto; }
+.stattab { margin: 4px 12px; overflow-x: auto; }
+table.stat { border-collapse: collapse; font-size: 12.5px; white-space: nowrap; width: 100%; }
+table.stat th, table.stat td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+table.stat th { color: var(--dim); font-weight: 600; }
+table.stat .l { text-align: left; position: sticky; left: 0; background: var(--bg); }
+table.stat tr.sum td { font-weight: 700; border-top: 2px solid var(--line); }
+.pickmsg { color: var(--accent); padding-top: 4px; }
