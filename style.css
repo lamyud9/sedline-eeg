@@ -98,3 +98,7 @@ table.stat th { color: var(--dim); font-weight: 600; }
 table.stat .l { text-align: left; position: sticky; left: 0; background: var(--bg); }
 table.stat tr.sum td { font-weight: 700; border-top: 2px solid var(--line); }
 .pickmsg { color: var(--accent); padding-top: 4px; }
+.drivebox { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.drivebox input { flex: 1 1 220px; min-width: 0; }
+.drivebox #drivesel { flex: 1 1 200px; min-width: 0; }
+.drivebox input { min-height: 36px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 15px; width: auto; }

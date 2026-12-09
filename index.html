@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="style.css?v=1105">
+<link rel="stylesheet" href="style.css?v=1110">
 </head>
 <body>
 <header>
@@ -20,6 +20,7 @@
     <button class="btn primary" id="dir" type="button" hidden>폴더</button>
     <label class="btn primary" for="file">파일</label>
     <input id="file" type="file" multiple hidden>
+    <button class="btn" id="drive" type="button" title="구글 드라이브의 공유 폴더에서 열기">드라이브</button>
     <button class="btn" id="demo" type="button">데모</button>
     <button class="btn" id="gorep" type="button" hidden>판독</button>
   </div>
@@ -27,6 +28,23 @@
 
 <div id="status" class="status"><b>폴더</b>: USB의 <b>edf</b> 폴더(또는 그 안의 Root_… 폴더)를 통째로 엽니다. 한 번 고르면 위치를 기억합니다.<br><b>파일</b>: 파일을 여러 개 골라 엽니다.<br>연 기록은 이 기기 안에 저장되어 다음에는 바로 보입니다. 어디로도 전송되지 않습니다.</div>
 <div class="row" id="sesrow" hidden><span class="lbl">기록</span><select id="session" title="기록 고르기"></select></div>
+<section id="drivebox" class="drivebox" hidden>
+  <div class="row" id="driverow" hidden>
+    <span class="lbl">드라이브 기록</span>
+    <select id="drivesel" title="기록 묶음"></select>
+    <button class="btn mini primary" id="driveopen" type="button">열기</button>
+    <button class="btn mini" id="drivereload" type="button">↻ 다시 읽기</button>
+  </div>
+  <div id="drivemsg" class="libinfo"></div>
+  <details class="auto" id="driveset">
+    <summary>드라이브 설정 <span class="lbl">폴더 주소 · API 키 · 팀 공유 링크</span></summary>
+    <div class="row"><input id="drivefolder" type="url" placeholder="드라이브 폴더 주소 (https://drive.google.com/drive/folders/…)" autocomplete="off"></div>
+    <div class="row"><input id="drivekey" type="text" placeholder="구글 API 키" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button class="btn mini primary" id="drivesave" type="button">저장</button>
+      <button class="btn mini" id="drivelink" type="button">팀 공유 링크 복사</button></div>
+    <div class="autonote">폴더는 구글 드라이브에서 <b>‘링크가 있는 모든 사용자: 보기’</b>로 공유되어 있어야 합니다. 주소와 키는 이 기기에만 저장됩니다. ‘팀 공유 링크’에는 주소와 키가 들어 있으니 <b>팀원에게만</b> 보내세요.</div>
+  </details>
+</section>
 <div id="libinfo" class="libinfo" hidden></div>
 <div id="newinfo" class="newinfo" hidden></div>
 <div id="progress" class="progress" hidden><div id="bar"></div></div>
@@ -203,10 +221,10 @@
 
 <footer>비공식 도구 · 기기 안에서만 계산 · <span id="ver"></span> · <button id="update" class="linkbtn" type="button">새 판 확인</button></footer>
 
-<script src="edf.js?v=1105"></script>
-<script src="dsp.js?v=1105"></script>
-<script src="demo.js?v=1105"></script>
-<script src="store.js?v=1105"></script>
-<script src="app.js?v=1105"></script>
+<script src="edf.js?v=1110"></script>
+<script src="dsp.js?v=1110"></script>
+<script src="demo.js?v=1110"></script>
+<script src="store.js?v=1110"></script>
+<script src="app.js?v=1110"></script>
 </body>
 </html>

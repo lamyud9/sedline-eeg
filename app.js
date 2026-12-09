@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.10.5';
+  const VERSION = 'v1.11.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -154,7 +154,7 @@
       if (k >= 0) idx = k;
     }
     await showSession(idx, opt.cache);
-    if (pool === S.poolToken && (S.origin === 'file' || S.origin === 'folder')) savePool(p.files, pool);
+    if (pool === S.poolToken && (S.origin === 'file' || S.origin === 'folder' || S.origin === 'drive')) savePool(p.files, pool);
   }
   function loadSources(srcs) { return openSources(srcs, { origin: 'test' }); }
 
@@ -220,8 +220,8 @@
     logAuto();
     loadRaw();
     if (S.origin === 'lib') libInfo('앱에 저장해 둔 기록입니다. 새 기록은 ‘폴더’나 ‘파일’로 여세요.');
-    else if (S.origin !== 'file' && S.origin !== 'folder') libInfo('');
-    if (S.origin === 'lib' || S.origin === 'file' || S.origin === 'folder') rememberView(key, tl, files[0].startMs);
+    else if (S.origin !== 'file' && S.origin !== 'folder' && S.origin !== 'drive') libInfo('');
+    if (S.origin === 'lib' || S.origin === 'file' || S.origin === 'folder' || S.origin === 'drive') rememberView(key, tl, files[0].startMs);
   }
 
   /* 10초 칸 단위 분석. 다른 열기가 시작되면 null */
@@ -1773,6 +1773,134 @@
     drawCursor();
   }
 
+  /* ---------- 구글 드라이브의 공개 폴더에서 열기 ----------
+     폴더가 ‘링크가 있는 모든 사용자: 보기’로 공유되어 있어야 하고, 구글 API 키가 필요하다.
+     주소와 키는 이 기기에만 저장한다(팀원에게는 ‘팀 공유 링크’로 한 번에 넘긴다) */
+  const DRIVE_KEY = 'sedline-eeg-drive', DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
+  let driveCfg = { folder: '', key: '' }, driveGroups = [], driveBusy = false;
+  const driveMsg = t => { $('drivemsg').textContent = t || ''; };
+  const driveFolderId = u => { const m = /\/folders\/([\w-]{10,})/.exec(u) || /[?&]id=([\w-]{10,})/.exec(u) || /^([\w-]{20,})$/.exec(String(u).trim()); return m ? m[1] : ''; };
+  function driveLoadCfg() {
+    try { const c = JSON.parse(localStorage.getItem(DRIVE_KEY) || 'null'); if (c && typeof c.folder === 'string' && typeof c.key === 'string') driveCfg = { folder: c.folder, key: c.key }; } catch (e) { /* 없음 */ }
+  }
+  async function driveGet(url) {
+    let r;
+    try { r = await fetch(url); } catch (e) { throw new Error('인터넷 연결을 확인해 주세요'); }
+    if (r.ok) return r;
+    let why = '';
+    try { const j = await r.json(); why = (j && j.error && j.error.message) || ''; } catch (e) { /* 본문 없음 */ }
+    if (r.status === 404) throw new Error('폴더를 찾지 못했습니다. 폴더가 ‘링크가 있는 모든 사용자: 보기’로 공유되어 있는지 확인해 주세요');
+    if (r.status === 400 || r.status === 403) throw new Error('구글이 거절했습니다(' + r.status + '). API 키와 폴더 공유 설정을 확인해 주세요' + (why ? ' · ' + why : ''));
+    throw new Error('구글 드라이브 오류 ' + r.status + (why ? ' · ' + why : ''));
+  }
+  async function driveList(folderId) {
+    const out = [];
+    let token = '';
+    do {
+      const q = encodeURIComponent("'" + folderId + "' in parents and trashed = false");
+      const r = await driveGet(DRIVE_API + '?q=' + q + '&fields=' + encodeURIComponent('nextPageToken,files(id,name,size,mimeType)') +
+        '&pageSize=1000&orderBy=name&supportsAllDrives=true&includeItemsFromAllDrives=true&key=' + encodeURIComponent(driveCfg.key) + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+      const j = await r.json();
+      (j.files || []).forEach(f => out.push(f));
+      token = j.nextPageToken || '';
+    } while (token);
+    return out;
+  }
+  /* EDF 파일이 바로 들어 있는 폴더를 하나의 묶음으로 본다(두 단계 아래까지 찾는다) */
+  async function driveScan(folderId, name, depth, groups) {
+    const items = await driveList(folderId);
+    const edf = items.filter(f => /\.edf$/i.test(f.name) && Number(f.size) > 0);
+    if (edf.length) groups.push({ name: name, files: edf });
+    if (depth >= 2) return;
+    for (const d of items.filter(f => f.mimeType === 'application/vnd.google-apps.folder')) await driveScan(d.id, d.name, depth + 1, groups);
+  }
+  /* 머리말은 앞부분만, 본문은 파일을 한 번 통째로 받아 두고 잘라 쓴다(앱에 저장이 끝나면 저장된 사본으로 바뀐다) */
+  function driveSource(f) {
+    const url = DRIVE_API + '/' + encodeURIComponent(f.id) + '?alt=media&supportsAllDrives=true&key=' + encodeURIComponent(driveCfg.key);
+    const size = Number(f.size);
+    let whole = null;
+    const all = () => whole || (whole = driveGet(url).then(r => r.blob()).catch(e => { whole = null; throw e; }));
+    return { name: f.name, size: size, slice: async (a, b) => {
+      if (!whole && b <= 65536) {
+        try {
+          const r = await fetch(url, { headers: { Range: 'bytes=' + a + '-' + (b - 1) } });
+          if (r.status === 206) return await r.arrayBuffer();
+        } catch (e) { /* 일부만 받기가 안 되면 통째로 */ }
+      }
+      return (await all()).slice(a, b).arrayBuffer();
+    } };
+  }
+  function driveRenderGroups() {
+    const sel = $('drivesel');
+    sel.innerHTML = driveGroups.map((g, i) => '<option value="' + i + '">' + esc(g.name) + ' · ' + g.files.length + '개(' + Math.round(g.files.reduce((s2, f) => s2 + Number(f.size), 0) / 1048576) + 'MB)</option>').join('');
+    $('driverow').hidden = !driveGroups.length;
+  }
+  async function driveRefresh(autoOpen) {
+    if (driveBusy) return;
+    const id = driveFolderId(driveCfg.folder);
+    if (!id || !driveCfg.key) { $('driveset').open = true; driveMsg('드라이브 폴더 주소와 API 키를 넣고 ‘저장’을 눌러 주세요.'); return; }
+    driveBusy = true;
+    driveMsg('드라이브 폴더를 읽는 중…');
+    try {
+      const groups = [];
+      await driveScan(id, '공유 폴더', 0, groups);
+      groups.sort((x, y) => (x.name < y.name ? 1 : x.name > y.name ? -1 : 0));    // 이름에 날짜가 있어 최근 것이 위로 온다
+      driveGroups = groups;
+      driveRenderGroups();
+      if (!groups.length) { driveMsg('이 폴더에서 EDF 파일을 찾지 못했습니다.'); return; }
+      driveMsg('기록 묶음 ' + groups.length + '개를 찾았습니다. 가장 최근 것이 위에 있습니다.');
+      if (autoOpen) { driveBusy = false; await driveOpen(0); }
+    } catch (e) { driveMsg((e && e.message) || String(e)); }
+    finally { driveBusy = false; }
+  }
+  async function driveOpen(i) {
+    const g = driveGroups[i];
+    if (!g) return;
+    driveMsg('‘' + g.name + '’ 파일 ' + g.files.length + '개를 받는 중입니다. 다 받으면 앱에 저장되어 인터넷 없이도 보입니다.');
+    try { await openSources(g.files.map(driveSource), { origin: 'drive' }); driveMsg(S.origin === 'drive' && S.tl ? '‘' + g.name + '’을 열었습니다.' : ''); }
+    catch (e) { driveMsg('열지 못했습니다: ' + ((e && e.message) || e)); }
+  }
+  const b64u = t => btoa(unescape(encodeURIComponent(t))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64u = t => decodeURIComponent(escape(atob(t.replace(/-/g, '+').replace(/_/g, '/'))));
+  function bindDrive() {
+    driveLoadCfg();
+    // 팀 공유 링크(#drive=…)로 들어왔으면 설정을 받아 적고 주소에서 지운다
+    const m = /[#&]drive=([\w-]+)/.exec(location.hash);
+    let fromLink = false;
+    if (m) {
+      try {
+        const c = JSON.parse(unb64u(m[1]));
+        if (c && driveFolderId(c.f || '') && typeof c.k === 'string' && c.k) { driveCfg = { folder: c.f, key: c.k }; localStorage.setItem(DRIVE_KEY, JSON.stringify(driveCfg)); fromLink = true; }
+      } catch (e) { /* 잘못된 링크는 무시 */ }
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* 무시 */ }
+    }
+    $('drivefolder').value = driveCfg.folder; $('drivekey').value = driveCfg.key;
+    const show = on => { $('drivebox').hidden = !on; $('drive').classList.toggle('primary', on); };
+    $('drive').addEventListener('click', () => {
+      const on = $('drivebox').hidden;
+      show(on);
+      if (on) driveRefresh(false);
+    });
+    $('drivesave').addEventListener('click', () => {
+      const f = $('drivefolder').value.trim(), k = $('drivekey').value.trim();
+      if (!driveFolderId(f)) { driveMsg('드라이브 폴더 주소가 맞지 않습니다. 폴더를 연 화면의 주소(…/folders/…)를 붙여 넣어 주세요.'); return; }
+      if (!k) { driveMsg('API 키를 넣어 주세요.'); return; }
+      driveCfg = { folder: f, key: k };
+      try { localStorage.setItem(DRIVE_KEY, JSON.stringify(driveCfg)); } catch (e) { /* 저장 못 해도 이번에는 쓴다 */ }
+      $('driveset').open = false;
+      driveRefresh(false);
+    });
+    $('drivelink').addEventListener('click', async () => {
+      if (!driveFolderId(driveCfg.folder) || !driveCfg.key) { driveMsg('먼저 주소와 API 키를 저장해 주세요.'); return; }
+      const link = location.origin + location.pathname + '#drive=' + b64u(JSON.stringify({ f: driveCfg.folder, k: driveCfg.key }));
+      try { await navigator.clipboard.writeText(link); driveMsg('팀 공유 링크를 복사했습니다. 팀원이 이 링크를 한 번 열면 설정이 들어갑니다.'); }
+      catch (e) { driveMsg('복사하지 못했습니다.'); }
+    });
+    $('drivereload').addEventListener('click', () => driveRefresh(false));
+    $('driveopen').addEventListener('click', () => driveOpen(Number($('drivesel').value) || 0));
+    if (fromLink) { show(true); driveMsg('팀 공유 링크의 설정을 받았습니다.'); driveRefresh(false); }
+  }
+
   /* ---------- 그리기 묶음과 이벤트 ---------- */
   let raf = 0;
   function drawAll() { drawDSA(); drawTrend(); drawRaw(); }
@@ -1972,7 +2100,7 @@
   const SEEN_KEY = 'sedline-eeg-seen';
   function updateSeen(files, tl) {
     S.newFrom = NaN; S.newAt = NaN;
-    if (S.origin !== 'file' && S.origin !== 'folder' && S.origin !== 'lib') return;
+    if (S.origin !== 'file' && S.origin !== 'folder' && S.origin !== 'drive' && S.origin !== 'lib') return;
     let seen = readList(SEEN_KEY).filter(q => q && Array.isArray(q.names) && isFinite(q.lastEnd));
     const names = files.map(f => f.name), set = new Set(names), now = Date.now();
     let r = seen.find(q => q.names.some(n => set.has(n)));        // 같은 이름의 파일이 하나라도 있으면 같은 기록
@@ -2186,6 +2314,7 @@
     bindReading();
     bindAuto();
     bindStats();
+    bindDrive();
     $('szpick').addEventListener('click', () => setPick(!S.pick));
     bindJump();
     $('update').addEventListener('click', forceUpdate);
