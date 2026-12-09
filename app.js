@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.10.1';
+  const VERSION = 'v1.10.2';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -1738,7 +1738,7 @@
     $('szpick').classList.toggle('primary', on);
     $('szpick').textContent = on ? '발작 찍기 켜짐' : '발작 찍기';
     $('dsahint').textContent = on
-      ? '빨간 줄(자동 후보) 누르기: 발작으로 표시 · 끌기: 구간 지정 · 표시된 발작 누르기: 지우기'
+      ? '빨간 줄(자동 후보) 누르기: 발작으로 표시 · 끌기: 구간 지정(표시 위에서 끌면 그 구간으로 고침) · 표시된 발작 누르기: 지우기'
       : '누르기·끌기: 막대 이동 · 길게 누른 뒤 끌기: 앞뒤 시간·기록 · 두 손가락: 확대';
     pickMsg('');
     drawCursor();
@@ -1865,7 +1865,18 @@
         const pl = S.pickLive; S.pickLive = null;
         if (e.type === 'pointercancel' || !pl || !S.pick) { pickMsg(''); drawCursor(); return; }
         if (pl.t1 - pl.t0 < 5000) { pickMsg('구간이 너무 짧습니다(5초 미만). 화면을 확대한 뒤 다시 끌어 주세요.'); drawCursor(); return; }
-        if (addSzMark(pl.t0, pl.t1, '양측', 'DSA에서 구간 지정')) gotoRaw(Math.max(S.tl.t0, pl.t0 - pageMs() / 4));
+        // 끈 구간에 걸친 발작 표시가 있으면 그것을 새 구간으로 바꾼다(너무 넓게 찍힌 것을 고칠 때)
+        const old = sesMarks().filter(m => m.type === 'sz' && m.t0 < pl.t1 && m.t1 > pl.t0);
+        if (old.length) {
+          const ids = new Set(old.map(m => m.id));
+          marks = marks.filter(m => !ids.has(m.id));
+          if (editing && ids.has(editing.id)) closeEditor();
+        }
+        const side = old.length === 1 ? old[0].side : '양측';
+        if (addSzMark(pl.t0, pl.t1, side, 'DSA에서 구간 지정')) {
+          if (old.length) pickMsg('발작 구간을 고쳤습니다: ' + fmtSpan(pl.t0, pl.t1) + ' (' + fmtLen(pl.t1 - pl.t0) + ')' + (old.length > 1 ? ' · 겹친 표시 ' + old.length + '개를 하나로 바꿈' : ''));
+          gotoRaw(Math.max(S.tl.t0, pl.t0 - pageMs() / 4));
+        } else if (old.length) { writeList(MARK_KEY, marks); renderMarks(); drawCursor(); drawRaw(); }
         return;
       }
       if (d.mode === 'cursor') { gotoRaw(S.rawT); return; }
