@@ -1,12 +1,12 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.12.0';
+  const VERSION = 'v1.12.1';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
   const SESSION_GAP_MS = 3 * 3600 * 1000;
-  const MAX_SESSION_MS = 80 * 3600 * 1000;                // 장비가 보관하는 양(150개, 약 75시간)보다 조금 크게
+  const MAX_SESSION_MS = 8 * 24 * 3600 * 1000;            // 한 번에 화면에 올리는 이어진 기록의 한도(‘최근 7일’보다 조금 크게)
   const COLORS = ['#4fc3f7', '#ff8a65', '#81c784', '#f06292', '#ba68c8', '#ffd54f', '#4db6ac', '#a1887f'];
   const LUT = DSP.turboLUT();
   const POW = new Float64Array(256);                      // 저장된 1바이트 dB 값 → 선형 파워
@@ -147,6 +147,9 @@
     const win = opt.origin === 'folder' ? winMs() : Infinity;
     let skipped = 0;
     if (isFinite(win)) {
+      // USB에는 없지만(장비가 오래된 파일을 지움) 앱에 저장해 둔 파일도 범위 안이면 함께 연다
+      srcs = srcs.concat(await storedExtras(srcs));
+      if (my !== S.loadToken) return;
       // 파일 이름(EEG_연월일_시분초)으로 먼저 걸러, 오래된 파일은 머리말도 읽지 않는다(하루 여유)
       const nt = srcs.map(q => nameMs(q.name));
       const latest = nt.reduce((m, t) => (isFinite(t) && t > m ? t : m), -Infinity);
@@ -210,6 +213,25 @@
     for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
     return true;
   }
+  /* 앱에 저장해 둔 파일 가운데 이번에 연 목록에 이름이 없는 것 */
+  async function storedExtras(srcs) {
+    const out = [];
+    if (!hasStore()) return out;
+    try {
+      const lib = await Store.get('lib');
+      if (!lib || !lib.names) return out;
+      const keys = lib.keys || lib.names, have = new Set(srcs.map(q => q.name));
+      for (let i = 0; i < lib.names.length; i++) {
+        if (have.has(lib.names[i])) continue;
+        const b = await Store.getFile(keys[i]);
+        if (!b || !b.slice) continue;
+        const q = blobSource(lib.names[i], b);
+        q.libKey = keys[i];
+        out.push(q);
+      }
+    } catch (e) { /* 없으면 USB 것만 연다 */ }
+    return out;
+  }
   /* 앱에 저장해 둔 것과 같은 파일(이름·크기·머리말이 같음)이면 저장해 둔 사본으로 바꾼다 */
   async function useStored(files) {
     if (!hasStore()) return;
@@ -220,6 +242,7 @@
       lib.names.forEach((n, i) => map.set(n, keys[i]));
       for (const f of files) {
         delete f.libKey;
+        if (f.src.stored && f.src.libKey !== undefined) { f.libKey = f.src.libKey; continue; }   // 저장해 둔 것을 그대로 연 파일
         const k = map.get(f.name);
         if (k === undefined) continue;
         const b = await Store.getFile(k);
@@ -256,7 +279,7 @@
     if (endAll - files[0].startMs > MAX_SESSION_MS) {
       const n0 = files.length;
       files = files.filter(f => f.endMs > endAll - MAX_SESSION_MS);
-      notes.push('기록이 ' + (MAX_SESSION_MS / 3600000) + '시간을 넘어 마지막 구간만 열었습니다(앞쪽 파일 ' + (n0 - files.length) + '개 제외).');
+      notes.push('이어진 기록이 ' + (MAX_SESSION_MS / 86400000) + '일을 넘어 마지막 ' + (MAX_SESSION_MS / 86400000) + '일만 열었습니다(앞쪽 파일 ' + (n0 - files.length) + '개 제외).');
     }
     for (let i = 1; i < files.length; i++) {
       if (files[i].startMs < files[i - 1].endMs - 1000) notes.push(files[i].name + ': 앞 파일과 시간이 겹칩니다(뒤 파일로 덮어씀)');
@@ -2399,12 +2422,14 @@
       const o = {};
       PREFS.forEach(k => { o[k] = $(k).value; });
       CHECKS.forEach(k => { o[k] = $(k).checked; });
+      o.winv = 2;
       localStorage.setItem('sedline-eeg-prefs', JSON.stringify(o));
     } catch (e) { /* 저장소를 못 써도 동작에는 지장 없음 */ }
   }
   function loadPrefs() {
     try {
       const o = JSON.parse(localStorage.getItem('sedline-eeg-prefs') || '{}');
+      if (o.winv !== 2) delete o.win;
       PREFS.forEach(k => { if (o[k] !== undefined && Array.from($(k).options).some(p => p.value === o[k])) $(k).value = o[k]; });
       CHECKS.forEach(k => { if (typeof o[k] === 'boolean') $(k).checked = o[k]; });
     } catch (e) { /* 무시 */ }
