@@ -1,7 +1,7 @@
 /* SedLine EEG 뷰어 — 화면과 동작 */
 (function () {
   'use strict';
-  const VERSION = 'v1.11.1';
+  const VERSION = 'v1.12.0';
   const BIN_SEC = 10, BIN_MS = BIN_SEC * 1000;
   const NF = DSP.GRID.n;
   const ANALYSIS_VER = 'a1';                              // 분석 방법이 바뀌면 올린다(저장해 둔 결과를 다시 계산)
@@ -64,14 +64,23 @@
     return { name: name, size: buf.byteLength, slice: (a, b) => Promise.resolve(buf.slice(a, b)) };
   }
 
+  function fnv(buf) {
+    const u = new Uint8Array(buf);
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < u.length; i++) { h ^= u[i]; h = Math.imul(h, 16777619) >>> 0; }
+    return h.toString(36);
+  }
   async function readHeader(src) {
-    let head = await src.slice(0, Math.min(src.size, 65536));
-    try { return EDF.parseHeader(head, src.size); }
+    let head = await src.slice(0, Math.min(src.size, 65536)), h;
+    try { h = EDF.parseHeader(head, src.size); }
     catch (e) {
       if (!e.needBytes || e.needBytes > src.size) throw e;
       head = await src.slice(0, e.needBytes);
-      return EDF.parseHeader(head, src.size);
+      h = EDF.parseHeader(head, src.size);
     }
+    // 머리말 지문: 이름·크기가 같아도 머리말(보정값·기록 수 등)이 다르면 다른 파일로 본다
+    h.hid = fnv(head.slice(0, Math.min(head.byteLength, h.headerBytes || 256)));
+    return h;
   }
 
   /* 머리말을 읽고 시간순으로 정리한다 */
@@ -134,8 +143,33 @@
     $('warn').hidden = true;
     setStatus('파일 ' + srcs.length + '개의 머리말을 읽는 중…');
     setProgress(0);
+    // 폴더로 열 때는 ‘읽을 범위’(최근 3일 등) 밖의 파일을 읽지 않는다
+    const win = opt.origin === 'folder' ? winMs() : Infinity;
+    let skipped = 0;
+    if (isFinite(win)) {
+      // 파일 이름(EEG_연월일_시분초)으로 먼저 걸러, 오래된 파일은 머리말도 읽지 않는다(하루 여유)
+      const nt = srcs.map(q => nameMs(q.name));
+      const latest = nt.reduce((m, t) => (isFinite(t) && t > m ? t : m), -Infinity);
+      if (isFinite(latest)) {
+        const keep = srcs.filter((q, i) => !(nt[i] < latest - win - DAY_MS));
+        skipped += srcs.length - keep.length;
+        srcs = keep;
+      }
+    }
     const p = await prepare(srcs, my);
     if (!p || my !== S.loadToken) return;
+    if (isFinite(win) && p.files.length) {
+      const endAll = p.files.reduce((m, f) => Math.max(m, f.endMs), 0);
+      const keep = p.files.filter(f => f.endMs > endAll - win);
+      skipped += p.files.length - keep.length;
+      p.files = keep;
+    }
+    if (opt.origin === 'folder') winInfo(skipped);
+    // 이미 앱에 저장해 둔 파일은 USB가 아니라 그 사본에서 읽는다(다시 받지 않는다)
+    if (opt.origin === 'file' || opt.origin === 'folder' || opt.origin === 'drive') {
+      await useStored(p.files);
+      if (my !== S.loadToken) return;
+    }
     if (!p.files.length) {
       setProgress(null);
       setStatus('열 수 있는 EDF 파일이 없습니다.');
@@ -158,7 +192,48 @@
   }
   function loadSources(srcs) { return openSources(srcs, { origin: 'test' }); }
 
-  function keyOf(files) { return ANALYSIS_VER + '|' + files.map(f => f.name + ':' + f.src.size).join('|'); }
+  const DAY_MS = 86400000;
+  function winMs() { const d = Number($('win').value); return d > 0 ? d * DAY_MS : Infinity; }
+  function nameMs(name) {
+    const m = /(\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.edf$/i.exec(name || '');
+    if (!m) return NaN;
+    const t = new Date(2000 + Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime();
+    return isFinite(t) ? t : NaN;
+  }
+  function winInfo(skipped) {
+    const d = Number($('win').value);
+    $('wininfo').textContent = skipped > 0 ? '최근 ' + d + '일만 읽었습니다(그보다 앞선 파일 ' + skipped + '개는 읽지 않음). 예전 기록은 범위를 넓히면 다시 읽습니다.' : '';
+  }
+  function sameBytes(a, b) {
+    const x = new Uint8Array(a), y = new Uint8Array(b);
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  }
+  /* 앱에 저장해 둔 것과 같은 파일(이름·크기·머리말이 같음)이면 저장해 둔 사본으로 바꾼다 */
+  async function useStored(files) {
+    if (!hasStore()) return;
+    try {
+      const lib = await Store.get('lib');
+      if (!lib || !lib.names) return;
+      const keys = lib.keys || lib.names, map = new Map();
+      lib.names.forEach((n, i) => map.set(n, keys[i]));
+      for (const f of files) {
+        delete f.libKey;
+        const k = map.get(f.name);
+        if (k === undefined) continue;
+        const b = await Store.getFile(k);
+        if (!b || !b.slice || b.size !== f.src.size) continue;
+        const n = Math.min(b.size, f.h.headerBytes || 256), z = Math.max(n, b.size - 4096);
+        const four = await Promise.all([b.slice(0, n).arrayBuffer(), f.src.slice(0, n), b.slice(z, b.size).arrayBuffer(), f.src.slice(z, b.size)]);
+        if (!sameBytes(four[0], four[1]) || !sameBytes(four[2], four[3])) continue;
+        f.src = blobSource(f.name, b);
+        f.libKey = k;
+      }
+    } catch (e) { /* 못 찾으면 USB에서 그대로 읽는다 */ }
+  }
+
+  function keyOf(files) { return ANALYSIS_VER + '|' + files.map(f => f.name + ':' + f.src.size + '#' + f.h.hid).join('|'); }
 
   async function showSession(idx, cache, at) {
     const my = ++S.loadToken;
@@ -224,28 +299,23 @@
     if (S.origin === 'lib' || S.origin === 'file' || S.origin === 'folder' || S.origin === 'drive') rememberView(key, tl, files[0].startMs);
   }
 
-  /* 10초 칸 단위 분석. 다른 열기가 시작되면 null */
-  async function analyze(files, nCh, my) {
-    const t0 = Math.floor(files[0].startMs / BIN_MS) * BIN_MS;
-    const tEnd = files.reduce((m, f) => Math.max(m, f.endMs), 0);
-    const nBins = Math.ceil((tEnd - t0) / BIN_MS) + 1;
-    const tl = { t0: t0, tEnd: tEnd, nBins: nBins, spec: [], met: [], cov: new Float32Array(nBins) };
-    for (let c = 0; c < nCh; c++) {
-      tl.spec.push(new Uint8Array(nBins * NF));
-      const m = {};
-      for (const k of DSP.METRICS) m[k] = new Float32Array(nBins).fill(NaN);
-      tl.met.push(m);
-    }
-    const totalRecs = files.reduce((s, f) => s + f.h.nRecords, 0);
-    let doneRecs = 0;
-    for (let fi = 0; fi < files.length; fi++) {
-      const f = files[fi], h = f.h, fs = h.fs;
+  /* 파일 하나를 10초 칸으로 분석한다. 결과는 그 파일 첫 칸(g0)부터의 배열. 다른 열기가 시작되면 null */
+  async function analyzeFile(f, nCh, my, step) {
+      const h = f.h, fs = h.fs;
+      const nLoc = Math.ceil(h.durationSec / BIN_SEC) + 3;
+      const pf = { n: nLoc, spec: [], met: [], cov: new Float32Array(nLoc) };
+      for (let c = 0; c < nCh; c++) {
+        pf.spec.push(new Uint8Array(nLoc * NF));
+        const m = {};
+        for (const k of DSP.METRICS) m[k] = new Float32Array(nLoc).fill(NaN);
+        pf.met.push(m);
+      }
       const binSamples = BIN_SEC * fs;
       const chunkRecs = Math.max(1, Math.round(600 / h.recordDuration));
       // 공통 시간축(10초 칸)에 맞춘다: 파일이 칸 중간에서 시작하면 첫 칸은 부분 구간(lead)
-      const offMs = f.startMs - t0;
-      const base = Math.floor(offMs / BIN_MS);
-      const fracMs = offMs - base * BIN_MS;
+      const g0 = Math.floor(f.startMs / BIN_MS);                            // 이 파일 첫 칸의 절대 번호(10초 격자)
+      const fracMs = f.startMs - g0 * BIN_MS;
+      const base = 0;
       const lead = fracMs > 0.5 ? (BIN_MS - fracMs) / 1000 * fs : 0;      // 다음 칸 경계까지의 표본 수
       const leadN = Math.round(lead);
       const firstFull = lead > 0 ? base + 1 : base;
@@ -257,12 +327,12 @@
       const write = (resAll, g0, nCopy) => {
         for (let i = 0; i < nCopy; i++) {
           const g = g0 + i, cov = resAll[0].cov[i];
-          if (g < 0 || g >= nBins || !(cov > 0) || cov < tl.cov[g] - 0.02) continue;
+          if (g < 0 || g >= pf.n || !(cov > 0) || cov < pf.cov[g] - 0.02) continue;
           for (let c = 0; c < nCh; c++) {
-            tl.spec[c].set(resAll[c].spec.subarray(i * NF, (i + 1) * NF), g * NF);
-            for (const k of DSP.METRICS) tl.met[c][k][g] = resAll[c][k][i];
+            pf.spec[c].set(resAll[c].spec.subarray(i * NF, (i + 1) * NF), g * NF);
+            for (const k of DSP.METRICS) pf.met[c][k][g] = resAll[c][k][i];
           }
-          tl.cov[g] = cov;
+          pf.cov[g] = cov;
         }
       };
       for (let r0 = 0; r0 < h.nRecords; r0 += chunkRecs) {
@@ -304,13 +374,72 @@
           data = data.map(d => ({ x: d.x.subarray(cut), clip: d.clip.subarray(cut) }));
         }
         carry = data.map(d => ({ x: d.x.slice(), clip: d.clip.slice() }));
-        doneRecs += n;
-        setProgress(doneRecs / totalRecs);
-        setStatus('분석 중… 파일 ' + (fi + 1) + '/' + files.length);
-        await tick();
+        await step(n);
         if (my !== S.loadToken) return null;
       }
+      pf.g0 = g0;
+      return pf;
+  }
+  /* 파일별 분석 결과를 앱 안에 둔다. 같은 파일(이름·크기·시작 시각)은 다음에 다시 계산하지 않는다 */
+  const anTail = f => f.name + ':' + f.src.size + '@' + f.startMs + '#' + f.h.hid;
+  const anKey = (f, nCh) => 'an:' + ANALYSIS_VER + '|' + NF + '|' + nCh + '|' + anTail(f);
+  function anValid(pf, f, nCh) {
+    return !!pf && pf.g0 === Math.floor(f.startMs / BIN_MS) && pf.n === Math.ceil(f.h.durationSec / BIN_SEC) + 3 && pf.cov && pf.cov.length === pf.n &&
+      Array.isArray(pf.spec) && pf.spec.length === nCh && pf.spec.every(a => a && a.length === pf.n * NF) &&
+      Array.isArray(pf.met) && pf.met.length === nCh && pf.met.every(m => m && DSP.METRICS.every(k => m[k] && m[k].length === pf.n));
+  }
+
+  /* 10초 칸 단위 분석. 다른 열기가 시작되면 null */
+  async function analyze(files, nCh, my) {
+    const t0 = Math.floor(files[0].startMs / BIN_MS) * BIN_MS;
+    const tEnd = files.reduce((m, f) => Math.max(m, f.endMs), 0);
+    const nBins = Math.ceil((tEnd - t0) / BIN_MS) + 1;
+    const tl = { t0: t0, tEnd: tEnd, nBins: nBins, spec: [], met: [], cov: new Float32Array(nBins) };
+    for (let c = 0; c < nCh; c++) {
+      tl.spec.push(new Uint8Array(nBins * NF));
+      const m = {};
+      for (const k of DSP.METRICS) m[k] = new Float32Array(nBins).fill(NaN);
+      tl.met.push(m);
     }
+    const totalRecs = files.reduce((s, f) => s + f.h.nRecords, 0);
+    const useCache = hasStore() && S.origin !== 'demo';
+    const tlBase = t0 / BIN_MS;
+    let doneRecs = 0, reused = 0;
+    for (let fi = 0; fi < files.length; fi++) {
+      const f = files[fi];
+      let pf = null;
+      if (useCache) {
+        try { pf = await Store.getFile(anKey(f, nCh)); } catch (e) { pf = null; }
+        if (my !== S.loadToken) return null;
+        if (!anValid(pf, f, nCh)) pf = null;
+      }
+      if (pf) {
+        reused++;
+        doneRecs += f.h.nRecords;
+        if (fi % 8 === 0) { setProgress(doneRecs / totalRecs); setStatus('분석 중… 파일 ' + (fi + 1) + '/' + files.length); await tick(); if (my !== S.loadToken) return null; }
+      } else {
+        pf = await analyzeFile(f, nCh, my, async n => {
+          doneRecs += n;
+          setProgress(doneRecs / totalRecs);
+          setStatus('분석 중… 파일 ' + (fi + 1) + '/' + files.length);
+          await tick();
+        });
+        if (!pf || my !== S.loadToken) return null;
+        if (useCache) { try { await Store.putFile(anKey(f, nCh), pf); } catch (e) { /* 저장 못 해도 계산 결과는 쓴다 */ } }
+        if (my !== S.loadToken) return null;
+      }
+      // 시간축에 합친다. 같은 칸에 두 파일이 겹치면 더 많이 채워진 쪽(같으면 나중 것)을 남긴다
+      for (let i = 0; i < pf.n; i++) {
+        const g = pf.g0 - tlBase + i, cov = pf.cov[i];
+        if (g < 0 || g >= nBins || !(cov > 0) || cov < tl.cov[g] - 0.02) continue;
+        for (let c = 0; c < nCh; c++) {
+          tl.spec[c].set(pf.spec[c].subarray(i * NF, (i + 1) * NF), g * NF);
+          for (const k of DSP.METRICS) tl.met[c][k][g] = pf.met[c][k][i];
+        }
+        tl.cov[g] = cov;
+      }
+    }
+    S.anReused = reused;
     return tl;
   }
 
@@ -337,7 +466,16 @@
   let saveGen = 0;                         // 저장을 새로 시작하거나 지울 때마다 올려, 진행 중이던 저장을 멈춘다
   async function pruneFiles(keep) {
     const ks = await Store.fileKeys();
-    for (const k of ks) if (!keep.has(k)) await Store.delFile(k);
+    for (const k of ks) if (!keep.has(k) && String(k).slice(0, 3) !== 'an:') await Store.delFile(k);
+  }
+  /* 파일별 분석 결과 중 지금 묶음에 없는 파일 것을 지운다 */
+  async function pruneAn(files) {
+    const keep = new Set(files.map(anTail));
+    const ks = await Store.fileKeys();
+    for (const k of ks) {
+      const t = String(k);
+      if (t.slice(0, 3) === 'an:' && !keep.has(t.split('|').slice(3).join('|'))) await Store.delFile(k);
+    }
   }
   /* 연 파일 전부(여러 날의 기록 포함)를 앱 안에 둔다. 분석 결과는 지금 보는 기록 것만 함께 둔다 */
   let poolSaving = false;
@@ -352,25 +490,32 @@
       await pruneFiles(new Set((old && (old.keys || old.names)) || []));     // 중단된 저장이 남긴 조각 정리
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { /* 무시 */ });
       // 새 기록을 따로 다 쓴 뒤에 바꿔치기한다. 중간에 실패해도 앞서 저장한 기록은 남는다
-      const keys = files.map((f, i) => gen + '-' + Date.now() + '|' + i + '|' + f.name);
+      // 이미 저장되어 있는 파일(libKey)은 그대로 두고 새 파일만 쓴다
+      const oldSet = new Set((old && (old.keys || old.names)) || []);
+      const keys = files.map((f, i) => (f.libKey !== undefined && oldSet.has(f.libKey) ? f.libKey : gen + '-' + Date.now() + '|' + i + '|' + f.name));
+      const todo = files.filter((f, i) => keys[i] !== f.libKey).length;
+      let nNew = 0;
       for (let i = 0; i < files.length; i++) {
+        if (keys[i] === files[i].libKey) continue;
         const buf = await files[i].src.slice(0, files[i].src.size);
         if (!live()) return;
         await Store.putFile(keys[i], new Blob([buf]));
         if (!live()) return;
-        libInfo('앱에 저장하는 중… ' + (i + 1) + '/' + files.length);
+        libInfo('앱에 저장하는 중… ' + (++nNew) + '/' + todo);
       }
+      if (!live()) return;
       await Store.set('lib', { names: files.map(f => f.name), keys: keys, key: S.curKey, tl: S.tl,
         sesStart: S.files.length ? S.files[0].startMs : NaN, savedAt: Date.now() });
       if (gen !== saveGen) return;
       await pruneFiles(new Set(keys));
+      await pruneAn(files);
       // 이제부터는 USB가 아니라 앱 안에 저장한 사본에서 읽는다(USB를 빼도 원본 뇌파가 보이게)
       for (let i = 0; i < files.length; i++) {
         const b = await Store.getFile(keys[i]);
         if (!live()) return;
-        if (b && b.size === files[i].src.size) files[i].src = blobSource(files[i].name, b);
+        if (b && b.size === files[i].src.size) { files[i].src = blobSource(files[i].name, b); files[i].libKey = keys[i]; }
       }
-      libInfo('연 기록 ' + files.length + '개 파일을 앱에 저장했습니다. 다음에는 USB 없이 앱만 열어도 바로 보입니다.');
+      libInfo('연 기록 ' + files.length + '개 파일이 앱에 저장되어 있습니다(이번에 새로 받은 파일 ' + nNew + '개). 다음에는 USB 없이 앱만 열어도 바로 보입니다.');
     } catch (e) {
       libInfo('앱 안에 저장하지 못했습니다(' + ((e && e.message) || e) + '). 보는 데는 지장이 없습니다.');
     } finally { if (gen === saveGen) poolSaving = false; }
@@ -2247,7 +2392,7 @@
     loadRaw();
   }
 
-  const PREFS = ['span', 'rows', 'fmax', 'metric', 'page', 'gain', 'montage', 'hp', 'lp', 'autolv', 'autosort'];
+  const PREFS = ['win', 'span', 'rows', 'fmax', 'metric', 'page', 'gain', 'montage', 'hp', 'lp', 'autolv', 'autosort'];
   const CHECKS = ['sef', 'notch', 'autoshow'];
   function savePrefs() {
     try {
@@ -2292,6 +2437,11 @@
     on('metric', drawTrend);
     on('page', () => { keepCursorVisible(); drawDSA(); drawTrend(); loadRaw(); });
     $('session').addEventListener('change', () => showSession(Number($('session').value)));
+    $('win').addEventListener('change', () => {
+      savePrefs();
+      if (S.origin === 'folder' && hasStore()) reopenDir();      // 폴더로 연 상태면 새 범위로 바로 다시 읽는다
+      else $('wininfo').textContent = '‘↻ edf’나 ‘폴더’로 다시 열면 이 범위로 읽습니다.';
+    });
     $('fprev').addEventListener('click', () => fileStep(-1));
     $('fnext').addEventListener('click', () => fileStep(1));
     $('libclear').addEventListener('click', clearLibrary);
